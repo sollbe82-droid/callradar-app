@@ -58,6 +58,8 @@ class NaviIntentReceiver : AccessibilityService() {
             Regex("₩\\s*([0-9,]+)"),
             Regex("([0-9,]{4,})\\s*원")
         )
+        /** [v3.1x3] 현행 우버 요금화면의 미터요금. "미터기 요금 101,040" / "미터기 요금 30,900원" 둘 다. */
+        private val UBER_METER_FARE = Regex("미터기\\s*요금\\s*[：:]?\\s*([0-9,]+)")
         private const val MAX_TRIP_DURATION = 21600000L  // 6시간 (장거리+정체+네비전환 대응)
         /** 이 시간을 넘겨 달린 트립은 대기화면이 보여도 **취소로 보지 않는다**.
          *  서버 실측(60일 872건): 진짜 콜취소의 90.7%가 10분 안에 일어난다. 뒤 꼬리 9.3%는 오탐이었다. */
@@ -1490,11 +1492,39 @@ class NaviIntentReceiver : AccessibilityService() {
      *   2) "수금" + ₩금액 + "일반 콜 완료"                    (직접결제만)
      * 그 외(홈/지도/평가/오늘수입/마지막운행/합산)는 전부 요금이 아니다.
      */
+    /**
+     * [v3.1x3 / 2026-10-21] 우버가 요금 화면 문구를 바꿨다 — 허용목록이 전부 어긋났다.
+     *
+     *  실측(기사 25명 디버그로그): 우버 요금화면으로 보이는 END_SCREEN **304건 중 304건이 차단**(100%).
+     *  기존 목록의 "미터 요금만 입력"·"수금"·"콜 완료"·"운행 완료"가 **한 건도 안 나온다**.
+     *  지금 실제로 오는 문구는 둘뿐이다:
+     *    A) "손님이 직접결제 하셨나요? 미터기 요금 101,040 통행 요금 0 …"        (약 150건)
+     *    B) "입력하신 요금이 맞습니까? 30,900원 미터기 요금 30,900원 통행 요금 0원 …" (약 71건)
+     *  → 최근 14일 우버 운행의 금액없음이 24.9%(카카오T 9.5%)인 원인이 이것이다.
+     *
+     *  고치는 방식: 옛 문구는 그대로 두고(구버전 우버 회귀 방지) 새 문구를 더한다.
+     *  마커는 "미터기 요금"으로 잡는다 — A·B 두 화면에 모두 있고, 네비 화면의
+     *  "요금 입력하기"(금액 없음)에는 없어서 오탐이 안 난다.
+     */
     private fun isUberFareScreen(allText: String): Boolean {
         val meterInput = allText.contains("미터 요금만 입력") || allText.contains("확인하고 계속하기")
         val collect = allText.contains("수금") || allText.contains("콜 완료") ||
             allText.contains("운행 완료") || allText.contains("운행완료")
-        return meterInput || collect
+        // [v3.1x3] 현행 우버 문구
+        val meterConfirm = allText.contains("미터기 요금") || allText.contains("입력하신 요금이 맞습니까")
+        return meterInput || collect || meterConfirm
+    }
+
+    /**
+     * [v3.1x3] "미터기 요금 101,040" 에서 **바로 뒤 숫자**를 집는다.
+     *  일반 파서(FARE_PATTERNS, 최댓값 채택)에 맡기면 안 되는 화면이다:
+     *   · A 화면은 "통행 요금 0" 이 같이 있어 통행료를 요금으로 집을 수 있고,
+     *   · B 화면은 맨 앞 "30,900원"이 **미터+통행 합계**라 통행료가 매출에 섞인다.
+     *  통행료는 tolls.js 가 따로 계산하므로 여기서는 미터요금만 가져간다.
+     */
+    private fun uberMeterFare(allText: String): Int {
+        val m = UBER_METER_FARE.find(allText) ?: return 0
+        return m.groupValues[1].replace(",", "").toIntOrNull() ?: 0
     }
 
     private fun extractFare(lines: List<String>): Int = extractFare(lines, null)
@@ -1516,6 +1546,13 @@ class NaviIntentReceiver : AccessibilityService() {
         // 대기화면 지도 상단의 "오늘 수입 / 마지막 운행 / 오늘의 합산" 등은 특정 시점에만 떠서
         // 차단 목록으로는 놓치기 쉽다 → 아예 요금 화면이 아니면 0.
         if (pkg == UBER && !isUberFareScreen(allTextRaw)) return 0
+
+        // [v3.1x3] 현행 우버 요금화면은 "미터기 요금 N" 이 정답이다 — 일반 파서보다 먼저 쓴다.
+        //  일반 파서는 최댓값을 집으므로 B 화면의 합계(미터+통행)를 매출로 넣어버린다.
+        if (pkg == UBER) {
+            val meter = uberMeterFare(allTextRaw)
+            if (meter > 0) return uberFloor(meter)
+        }
 
         // 평가화면/홈화면 누적수입 방어 (우버 외 플랫폼 및 pkg 미지정 호출 대비)
         // [v55 #468] 홈 대시보드의 '오늘 누적 수입(예 ₩267,519)'을 요금으로 오긁는 것 차단.
