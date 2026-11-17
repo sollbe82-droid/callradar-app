@@ -356,6 +356,10 @@ class MainActivity : ComponentActivity() {
         var showAutoWizard by remember { mutableStateOf(!prefs.getBoolean("auto_wizard_done", false)) }
         // [v92] 서버가 판단한 설정 문제 — 사납금 미입력 등. 값이 채워지면 서버가 알아서 빼준다.
         var settingIssues by remember { mutableStateOf<List<com.callradar.app.SettingsSync.Issue>>(emptyList()) }
+        /* [2026-11-14] 거점(홈). 로컬 캐시가 있으면 서버에 묻지도, 팝업을 띄우지도 않는다.
+         *  needHomeBase 는 **서버가 "거점 없음"이라고 답했을 때만** true 가 된다. */
+        var homeCity by remember { mutableStateOf(com.callradar.app.HomeBase.city(this@MainActivity)) }
+        var needHomeBase by remember { mutableStateOf(false) }
         when {
             !isLoggedIn -> LoginScreen(onLoginSuccess = { uid, nickname ->
                 prefs.edit().putString(KEY_USER_ID, uid).putString(KEY_NICKNAME, nickname).apply()
@@ -379,6 +383,18 @@ class MainActivity : ComponentActivity() {
                 //  예전엔 '기사 설정' 화면 안에서만 복원돼서, 기기 교체·재설치로 로컬이 빈 기사는
                 //  그 화면에 들어가기 전까지 사납금 0원짜리 정산을 보고 있었다.
                 //  로컬에 값이 있으면 건드리지 않고 빈 칸만 메운다.
+                /* [2026-11-14] 거점 확인. 로컬에 있으면 서버에 묻지 않는다(문자열 하나다).
+                 *  없으면 서버에 묻고, 서버에도 없다고 **답했을 때만** 강제 팝업을 켠다.
+                 *  네트워크 실패는 아무 결론도 아니다 — 그걸 '없음'으로 읽으면 터널에서 앱이 잠긴다. */
+                LaunchedEffect(userId) {
+                    if (userId.isNotBlank()) {
+                        com.callradar.app.HomeBase.fetch(this@MainActivity, userId) { c ->
+                            if (c != null) { homeCity = c; needHomeBase = false }
+                            else needHomeBase = true
+                        }
+                    }
+                }
+
                 LaunchedEffect(userId) {
                     if (userId.isNotBlank()) {
                         com.callradar.app.SettingsSync.restore(this@MainActivity, userId)
@@ -407,6 +423,12 @@ class MainActivity : ComponentActivity() {
                 else if (!driverTypeChosen) DriverTypePopup(onPicked = { type ->
                     if (type != null) prefs.edit().putString("driver_type", type).apply()
                     prefs.edit().putBoolean("driver_type_chosen", true).apply(); driverTypeChosen = true
+                })
+                /* [2026-11-14] 거점 등록 — 기사유형 다음, 나머지 설정 팝업보다 앞.
+                 *  귀로가 기사마다 다른 값이라 이게 없으면 귀로·레이더가 빈 화면으로 남는다.
+                 *  서버가 "거점 없음"이라고 답했을 때만 뜬다(네트워크 실패로는 안 뜬다 — 터널에서 잠긴다). */
+                else if (needHomeBase) HomeBasePopup(userId = userId, onPicked = { c ->
+                    homeCity = c; needHomeBase = false
                 })
                 else if (showSetupPopup) com.callradar.app.screen.SetupPopup(onFinish = { showSetupPopup = false })
                 else if (showAutoWizard) com.callradar.app.screen.AutoSetupWizardPopup(onFinish = { startFloat ->
@@ -530,6 +552,126 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     TextButton(onClick = { onPicked(null) }, modifier = Modifier.padding(top = 6.dp)) { Text("나중에 선택할게요", fontSize = 13.sp, color = muted) }
+                }
+            }
+        }
+    }
+
+    /**
+     * 거점 등록 팝업 — 닫을 수 없다.
+     *
+     *  왜 강제인가: 거점이 없으면 귀로가 계산되지 않는다. 귀로는 기사마다 기준이 다른 값이라
+     *  (수원 기사에겐 수원행이 귀로, 서울 기사에겐 서울행이 귀로) 서버가 대신 정할 수 없다.
+     *  '나중에'를 두면 대부분 안 고르고, 그 기사에겐 귀로 기능이 영원히 빈 화면으로 남는다.
+     *
+     *  단, **네트워크 실패로는 띄우지 않는다.** 실패를 '거점 없음'으로 읽고 막으면
+     *  지하주차장·터널에서 앱 전체가 잠긴다. 서버가 "아직 없다"고 답했을 때만 뜬다
+     *  (HomeBase.fetch 가 그 둘을 구분한다).
+     */
+    @Composable
+    fun HomeBasePopup(userId: String, onPicked: (String) -> Unit) {
+        val card = AppTheme.card; val accent = Color(0xFFF59E0B); val muted = Color(0xFF6B7280)
+        var provinces by remember { mutableStateOf<List<Pair<String, List<String>>>>(emptyList()) }
+        var openProvince by remember { mutableStateOf<String?>(null) }
+        var busy by remember { mutableStateOf(false) }
+        var err by remember { mutableStateOf("") }
+        LaunchedEffect(Unit) { com.callradar.app.HomeBase.cities { provinces = it } }
+
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { /* 닫기 없음 — 거점을 골라야 끝난다 */ },
+            properties = androidx.compose.ui.window.DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)
+        ) {
+            Surface(shape = RoundedCornerShape(20.dp), color = card, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("📍", fontSize = 36.sp)
+                    Text("거점이 어디세요?", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = AppTheme.text, modifier = Modifier.padding(top = 8.dp))
+                    Text("차고지가 있는 시를 골라주세요.\n여기를 벗어났다 돌아오는 콜이 '귀로'로 잡혀요.",
+                        fontSize = 12.sp, color = muted, textAlign = TextAlign.Center, lineHeight = 18.sp,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+
+                    /* ① 기록 기준 제안 — 있으면 제일 위에. 탭 한 번으로 끝난다.
+                     *  이건 저장된 거점이 아니라 **제안**이다. 눌러서 확인해야 거점이 된다.
+                     *  (추론한 값을 그냥 저장했다가 '강남구'가 박힌 적이 있다 — 물어보면 안 생기는 일이었다.) */
+                    val sug = remember { com.callradar.app.HomeBase.suggest(this@MainActivity) }
+                    if (sug.isNotBlank()) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                                .clickable(enabled = !busy) {
+                                    busy = true; err = ""
+                                    com.callradar.app.HomeBase.set(this@MainActivity, userId, sug, null, null) { got ->
+                                        busy = false
+                                        if (got != null) onPicked(got) else err = "저장에 실패했어요. 다시 눌러주세요."
+                                    }
+                                },
+                            colors = CardDefaults.cardColors(containerColor = AppTheme.surface2), shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Column {
+                                    Text("$sug 택시", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = AppTheme.text)
+                                    Text("최근 운행 기록 기준 · 맞으면 눌러주세요", fontSize = 11.sp, color = muted, modifier = Modifier.padding(top = 2.dp))
+                                }
+                                Text("›", fontSize = 20.sp, color = accent)
+                            }
+                        }
+                    }
+
+                    // ② 현재 위치로 — 목록에 없는 지역도 이걸로 된다.
+                    Button(
+                        onClick = {
+                            val lat = LocationTrackingService.currentLat
+                            val lng = LocationTrackingService.currentLng
+                            if (lat == 0.0 || lng == 0.0) { err = "현재 위치를 아직 못 잡았어요. 목록에서 골라주세요." }
+                            else {
+                                busy = true; err = ""
+                                com.callradar.app.HomeBase.set(this@MainActivity, userId, null, lat, lng) { c ->
+                                    busy = false
+                                    if (c != null) onPicked(c) else err = "이 위치의 시를 아직 몰라요. 목록에서 골라주세요."
+                                }
+                            }
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent), shape = RoundedCornerShape(12.dp)
+                    ) { Text("현재 위치로 설정", color = Color.Black, fontWeight = FontWeight.Bold) }
+
+                    if (err.isNotBlank()) Text(err, fontSize = 12.sp, color = Color(0xFFEF4444), textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+
+                    Text("또는 목록에서 고르기", fontSize = 12.sp, color = muted, modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
+
+                    if (provinces.isEmpty()) {
+                        Text("목록을 불러오는 중…", fontSize = 12.sp, color = muted, modifier = Modifier.padding(vertical = 12.dp))
+                    } else {
+                        // ② 도 → 시 두 단계. 전국이라 한 번에 다 펼치면 못 찾는다.
+                        Column(modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                            provinces.forEach { (prov, list) ->
+                                Card(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+                                        .clickable { openProvince = if (openProvince == prov) null else prov },
+                                    colors = CardDefaults.cardColors(containerColor = AppTheme.surface2), shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Row(modifier = Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(prov, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = AppTheme.text)
+                                        Text(if (openProvince == prov) "▾" else "›", fontSize = 16.sp, color = accent)
+                                    }
+                                }
+                                if (openProvince == prov) {
+                                    list.forEach { c ->
+                                        Text(c, fontSize = 14.sp, color = AppTheme.text,
+                                            modifier = Modifier.fillMaxWidth()
+                                                .clickable(enabled = !busy) {
+                                                    busy = true; err = ""
+                                                    com.callradar.app.HomeBase.set(this@MainActivity, userId, c, null, null) { got ->
+                                                        busy = false
+                                                        if (got != null) onPicked(got) else err = "저장에 실패했어요. 다시 눌러주세요."
+                                                    }
+                                                }
+                                                .padding(start = 22.dp, top = 11.dp, bottom = 11.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text("나중에 설정에서 바꿀 수 있어요", fontSize = 11.sp, color = muted, modifier = Modifier.padding(top = 12.dp))
                 }
             }
         }

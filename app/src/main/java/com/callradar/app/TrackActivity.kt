@@ -53,7 +53,11 @@ class TrackActivity : ComponentActivity() {
     private var loading by mutableStateOf(true)
     private var guide by mutableStateOf("")   // [궤적버그] 빈 상태 사유 안내(권한/정밀/출근/오늘점없음 구분)
     private var dark = true   // [테마버그] 화면 테마(라이트/다크) — 캔버스 배경/범례 색에 반영
-    private var dayOffset by mutableStateOf(0)       // [과거날짜] 0=오늘, 음수=지난 날(최대 -30)
+    private var dayOffset by mutableStateOf(0)       // [과거날짜] 0=오늘, 음수=지난 날
+    /* [2026-11-13] -30 고정이던 것을 보관일수에 맞춘다. 폰에 1년치가 남는데 30일만 보여줄 이유가 없다. */
+    private val maxBack: Int get() = -(retainDays - 1)
+    private var retainDays by mutableStateOf(365)
+    private var backupOn by mutableStateOf(false)
     private var dateLabel by mutableStateOf("오늘")
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -62,6 +66,12 @@ class TrackActivity : ComponentActivity() {
         //  안 쓰는 게 아니라 재고 있지 않았다. Activity 로 뜨는 화면은 MoreScreen 의
         //  open_feature 로그를 안 타므로 여기서 직접 찍어야 한다.
         try { com.callradar.app.Telemetry.log(this, "open_screen", "track") } catch (e: Exception) {}
+        // [2026-11-13] 궤적 보관·백업 설정 읽기 (기본: 폰에만, 1년)
+        try {
+            val p0 = getSharedPreferences("callradar_prefs", MODE_PRIVATE)
+            retainDays = p0.getInt("track_retain_days", 365).coerceIn(7, 1825)
+            backupOn = p0.getBoolean("track_backup_on", false)
+        } catch (e: Exception) {}
         // [테마버그] 앱 전역 테마 동기화 — 라이트 모드인데 궤적 화면만 다크로 뜨던 문제 수정
         dark = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getBoolean("dark_mode", true)
         AppTheme.isDark = dark
@@ -83,19 +93,54 @@ class TrackActivity : ComponentActivity() {
             val label = if (dayOffset == 0) "오늘" else {
                 val f = java.text.SimpleDateFormat("M/d (E)", Locale.KOREA); f.timeZone = TimeZone.getTimeZone("Asia/Seoul"); f.format(java.util.Date(since))
             }
-            var pts = db.pointsBetween(since, until)
-            // [v44] 로컬에 궤적이 없으면(기기·스토어 변경 등) 서버 백업에서 복원
-            if (pts.size < 2) {
-                val srv = com.callradar.app.TrackSync.fetchRange(this, since, until)
-                if (srv.size >= 2) pts = srv
+            /* [2026-11-15 유저제보] "투폰으로 카카오·우버를 따로 잡는데 궤적이 회색이에요."
+             *  이 폰은 상대 폰의 운행을 모른다 — 실차 판정이 그 폰의 접근성 이벤트뿐이라서다.
+             *  서버엔 두 폰 운행이 다 있으므로, 그날 운행 구간으로 내 궤적을 다시 칠한다.
+             *  (실차를 켜기만 한다. 끄지 않는다 — 아래 TrackMerge 주석 참고)
+             *  화면을 막지 않으려고 기다리되, 실패하면 그냥 원래 궤적을 그린다. */
+            /* [2026-11-16] 6초 기다렸다가 그리던 걸 **기다리지 않고 두 번 그리기**로 바꿨다.
+             *
+             *  제보: "기록에 맞게 궤적 포인트가 다 복구되지 않았어. 어제도 오늘도."
+             *  원인 후보 중 확실한 하나: Render 는 한동안 요청이 없으면 잠들어서 첫 응답이
+             *  10~20초 걸린다. 6초 기다리다 포기하면 **그날은 영영 안 칠해진 그림**을 본다.
+             *  이제 일단 있는 대로 그리고, 보정이 끝나면 다시 읽어 **덧그린다.**
+             *
+             *  그리고 결과를 화면에 적는다. "몇 건으로 몇 점을 실차로 바꿨다"가 보여야
+             *  안 될 때 내가 추측하지 않고 원인을 가린다 —
+             *  0점이면 로직 문제, 점이 바뀌었는데 그대로면 그리기 문제, 운행이 0건이면 서버 문제다. */
+            fun draw(pts0: List<LocalTrackDatabase.Pt>, note: String) {
+                var pts = pts0
+                // [v44] 로컬에 궤적이 없으면(기기·스토어 변경 등) 서버 백업에서 복원
+                if (pts.size < 2) {
+                    val srv = com.callradar.app.TrackSync.fetchRange(this, since, until)
+                    if (srv.size >= 2) pts = srv
+                }
+                val st = db.statsOf(pts)
+                val bmp = renderTrack(pts)
+                runOnUiThread {
+                    bitmap = bmp; stats = st; dateLabel = label
+                    guide = if (st.points < 2) (if (dayOffset == 0) emptyGuide() else "이 날은 기록된 궤적이 없어요.") else note
+                    loading = false
+                }
             }
-            val st = db.statsOf(pts)
-            val bmp = renderTrack(pts)
-            runOnUiThread {
-                bitmap = bmp; stats = st; dateLabel = label
-                guide = if (st.points < 2) (if (dayOffset == 0) emptyGuide() else "이 날은 기록된 궤적이 없어요.") else ""
-                loading = false
-            }
+            draw(db.pointsBetween(since, until), "")
+
+            try {
+                val f = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.KOREA)
+                f.timeZone = TimeZone.getTimeZone("Asia/Seoul")
+                com.callradar.app.TrackMerge.repaint(this, f.format(java.util.Date(since))) { n, trips, skipped ->
+                    android.util.Log.d("CallRadar", "궤적 보정: 운행 ${trips}건 중 ${skipped}건 제외, ${n}점 실차로")
+                    val note = when {
+                        trips <= 0 -> "운행 기록을 못 받았어요 (네트워크)"
+                        n > 0 -> "운행 ${trips}건 기준으로 ${n}점 보정됨" +
+                                 (if (skipped > 0) " · ${skipped}건은 종료시각이 없어 건너뜀" else "")
+                        skipped > 0 -> "운행 ${trips}건 중 ${skipped}건이 종료시각 없음 — 그만큼 공차로 남아요"
+                        else -> "운행 ${trips}건 모두 이미 실차로 기록돼 있어요"
+                    }
+                    if (n > 0) draw(db.pointsBetween(since, until), note)
+                    else runOnUiThread { if (guide.isBlank()) guide = note }
+                }
+            } catch (e: Exception) {}
         }.start()
     }
 
@@ -455,10 +500,45 @@ class TrackActivity : ComponentActivity() {
     private fun Screen() {
         Column(Modifier.fillMaxSize().background(bg).padding(20.dp).verticalScroll(rememberScrollState())) {
             Text("운행 궤적", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = accent, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
-            Text("근무 중 기록된 실차·공차 경로. 이미지로 공유할 수 있어요.", fontSize = 12.sp, color = muted, modifier = Modifier.padding(bottom = 8.dp))
-            // [과거날짜] 날짜 이동 — 최대 31일 전까지 저장된 궤적 조회
+            Text("근무 중 기록된 실차·공차 경로. 이미지로 공유할 수 있어요.", fontSize = 12.sp, color = muted, modifier = Modifier.padding(bottom = 2.dp))
+            Text("궤적은 이 폰에만 저장돼요 (보관 ${retainDays}일). 서버로 보내지 않습니다.",
+                fontSize = 11.sp, color = green, modifier = Modifier.padding(bottom = 8.dp))
+
+            /* [2026-11-13] 궤적 보관·백업 설정.
+             *  기본은 '폰에만, 1년'이다. 서버 백업은 기기를 바꿀 사람만 켠다 —
+             *  켜는 순간 개인위치정보가 서버에 올라가므로, 끄는 쪽을 기본으로 둔다. */
+            Column(Modifier.fillMaxWidth().background(card, RoundedCornerShape(12.dp)).padding(12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("서버 백업", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = text)
+                        Text(if (backupOn) "켜짐 — 기기를 바꿔도 궤적이 남아요"
+                             else "꺼짐 — 폰에만 저장돼요. 기기를 바꾸면 사라져요",
+                            fontSize = 11.sp, color = muted)
+                    }
+                    Switch(checked = backupOn, onCheckedChange = {
+                        backupOn = it
+                        getSharedPreferences("callradar_prefs", MODE_PRIVATE).edit().putBoolean("track_backup_on", it).apply()
+                        if (it) com.callradar.app.TrackSync.uploadRecent(this@TrackActivity)
+                    })
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("폰 보관 기간", fontSize = 13.sp, color = text)
+                Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(31 to "1개월", 90 to "3개월", 365 to "1년", 1095 to "3년").forEach { (d, label) ->
+                        val on = retainDays == d
+                        TextButton(onClick = {
+                            retainDays = d
+                            getSharedPreferences("callradar_prefs", MODE_PRIVATE).edit().putInt("track_retain_days", d).apply()
+                        }) { Text(label, fontSize = 12.sp, color = if (on) accent else muted,
+                                  fontWeight = if (on) FontWeight.Bold else FontWeight.Normal) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+
+            // [과거날짜] 날짜 이동 — 보관 기간만큼 거슬러 조회
             Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                TextButton(onClick = { if (dayOffset > -30) { dayOffset--; load() } }) { Text("◀ 이전날", color = accent, fontSize = 14.sp) }
+                TextButton(onClick = { if (dayOffset > maxBack) { dayOffset--; load() } }) { Text("◀ 이전날", color = accent, fontSize = 14.sp) }
                 Text(dateLabel, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = text, modifier = Modifier.padding(horizontal = 14.dp))
                 TextButton(onClick = { if (dayOffset < 0) { dayOffset++; load() } }, enabled = dayOffset < 0) { Text("다음날 ▶", color = if (dayOffset < 0) accent else muted, fontSize = 14.sp) }
             }

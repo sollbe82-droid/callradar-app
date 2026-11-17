@@ -760,6 +760,11 @@ private fun MoreHome(userId: String, onLogout: () -> Unit, onOpenDailySettlement
             MoreEntry("📷", "지출 가져오기", "영수증·지출 장부를 사진으로 불러오기", right = "사진") {
                 try { com.callradar.app.ImageImportActivity.start(context) } catch (e: Exception) {}
             },
+            // [v3.2] 우버 앱결제처럼 화면에 금액이 안 뜨는 운행은 전표에만 남는다.
+            //  미터기 전표는 플랫폼이 화면을 바꿔도 사라지지 않는 유일한 원천이다.
+            MoreEntry("🧾", "전표로 하루 마감", "미터기 전표 한 장으로 빈 금액 채우기", right = "신규") {
+                try { com.callradar.app.MeterReceiptActivity.start(context) } catch (e: Exception) {}
+            },
             MoreEntry("🗺️", "운행 궤적", "오늘 실차·공차 경로 + 이미지 공유", right = "PNG") {
                 try { com.callradar.app.TrackActivity.start(context) } catch (e: Exception) {}
             }

@@ -128,6 +128,35 @@ fun SimpleMenuScreen(
                 MenuRow("📅", "영업일 시작시각", if (dsh == 0) "자정 기준 · 야간·일차 기사님은 새벽으로" else "${dsh}시 기준 — 자정 넘긴 운행을 한 날로") { showDsh = true }
                 if (showDsh) DayStartDialog(onDismiss = { showDsh = false }, onSaved = { dsh = it })   // [영업일 단일화] 공용 다이얼로그
             }
+            /* [2026-11-15] 귀로 알림 — 거점 밖에서 운행이 끝나면 카카오·우버 화면 위에 잠깐 뜬다.
+             *  화면에 뭐가 뜨는 걸 부담스러워하는 기사가 꽤 있다(캡처 버튼 선례). 끌 수 있게 둔다. */
+            run {
+                val p3 = context.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+                var hsec by remember { mutableStateOf(p3.getInt(com.callradar.app.HomewardAlert.KEY_SEC, com.callradar.app.HomewardAlert.DEFAULT_SEC)) }
+                var showHw by remember { mutableStateOf(false) }
+                MenuRow("🏠", "복귀 콜 알림", if (hsec <= 0) "꺼짐 — 시외에서 운행 끝나도 안 떠요" else "${hsec}초 — 시외에서 운행 끝나면 복귀 콜 안내") { showHw = true }
+                if (showHw) {
+                    AlertDialog(onDismissRequest = { showHw = false },
+                        title = { Text("복귀 콜 알림", color = AppTheme.text, fontWeight = FontWeight.Bold) },
+                        text = { Column {
+                            Text("거점 밖에서 운행이 끝나면 화면 위에 카드가 잠깐 떠요. 거점으로 돌아가는 콜이 잘 잡히는 동네를 1·2·3순위로 보여줍니다.", fontSize = 12.sp, color = muted)
+                            Spacer(Modifier.height(4.dp))
+                            Text("· 손가락은 그냥 통과해요 — 택시앱 버튼을 가리지 않습니다\n· 거점 안에서 끝난 운행엔 안 떠요\n· 추천할 동네가 하나도 없으면 안 떠요", fontSize = 11.sp, color = muted, lineHeight = 16.sp)
+                            Spacer(Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(0 to "끔", 3 to "3초", 5 to "5초", 8 to "8초", 10 to "10초").forEach { (v, lb) ->
+                                    FilterChip(selected = hsec == v, onClick = { hsec = v }, label = { Text(lb, fontSize = 11.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = accent, selectedLabelColor = androidx.compose.ui.graphics.Color.Black, containerColor = AppTheme.surface2, labelColor = muted))
+                                }
+                            }
+                        } },
+                        confirmButton = { Button(onClick = {
+                            com.callradar.app.HomewardAlert.setSec(context, hsec); showHw = false
+                        }, colors = ButtonDefaults.buttonColors(containerColor = accent)) { Text("저장", color = androidx.compose.ui.graphics.Color.Black) } },
+                        dismissButton = { OutlinedButton(onClick = { showHw = false }) { Text("취소") } },
+                        containerColor = AppTheme.card)
+                }
+            }
             MenuRow("📄", "급여명세서 스캔", "촬영 한 번으로 전 항목 인식·실수령 역산") { try { com.callradar.app.PayslipScanActivity.start(context) } catch (e: Exception) {} }
             MenuRow("🧾", "매출 영수증 정산", "미터기 상세내역 촬영 → 빠진 금액 자동 채움") { try { com.callradar.app.ReceiptReconcileActivity.start(context) } catch (e: Exception) {} }
             MenuRow("📷", "과거기록 가져오기", "다른 앱 장부를 사진으로 불러오기") { try { com.callradar.app.ImageImportActivity.start(context) } catch (e: Exception) {} }

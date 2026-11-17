@@ -41,10 +41,33 @@ class ReceiptScanActivity : ComponentActivity() {
     private var isProcessing by mutableStateOf(false)
     private var statusMessage by mutableStateOf("영수증을 촬영해주세요")
 
+    /* [대표 제보 2026-11-17] "LPG 영수증 찍어도 숫자가 하나도 안 읽혀."
+     *  원인은 판독기가 아니라 **사진이었다.**
+     *   ACTION_IMAGE_CAPTURE 를 EXTRA_OUTPUT 없이 부르면 안드로이드는 원본을 주지 않는다.
+     *   result.data.extras["data"] 로 오는 건 **미리보기 썸네일**이고, 기기에 따라
+     *   가로 100~250px 수준이다. 영수증 한 장이 그 안에 다 들어가면 글자 높이가 1~3px 이다.
+     *   사람도 못 읽는다. OcrPrep 이 1200px 로 키워도 없는 획이 생기지는 않는다.
+     *   갤러리에서 고른 사진은 1600px 로 읽어서 잘 되던 것과 대조된다 — 같은 판독기였다.
+     *  고침: 캐시 파일에 원본으로 찍고, 그 파일을 다운샘플해서 넘긴다. EXIF 회전도 반영한다.
+     *   (res/xml/file_paths.xml 에 camera/ 경로는 예전에 선언해 두고 쓰지 않고 있었다.) */
+    private var photoUri: android.net.Uri? = null
+
     private val cameraLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
+        if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+        val uri = photoUri
+        if (uri != null) {
+            statusMessage = "영수증 분석 중.."
+            Thread {
+                val bmp = try { decodeDownsampledBitmap(uri, 2000) } catch (e: Throwable) { null }
+                runOnUiThread {
+                    if (bmp != null) processReceipt(bmp)
+                    else Toast.makeText(this, "사진을 불러오지 못했어요 · 다시 찍어주세요", Toast.LENGTH_SHORT).show()
+                }
+            }.start()
+        } else {
+            // 파일 경로를 못 쓴 기기 — 예전처럼 썸네일이라도 받는다(잘 안 읽힌다).
             @Suppress("DEPRECATION")
             val bitmap = result.data?.extras?.get("data") as? Bitmap
             if (bitmap != null) processReceipt(bitmap)
@@ -72,7 +95,23 @@ class ReceiptScanActivity : ComponentActivity() {
         val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
         var sample = 1; while (longEdge / sample > maxDim) sample *= 2
         val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-        return contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+        val bmp = contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) } ?: return null
+        // 카메라는 센서 방향 그대로 저장하고 회전은 EXIF 에만 적는다.
+        //  그걸 안 보면 세로로 찍은 영수증이 눕혀진 채 판독기로 간다 — 글자를 못 읽는다.
+        return try {
+            val deg = contentResolver.openInputStream(uri)?.use { ins ->
+                when (android.media.ExifInterface(ins)
+                    .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)) {
+                    android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            } ?: 0f
+            if (deg == 0f) bmp
+            else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height,
+                android.graphics.Matrix().apply { postRotate(deg) }, true)
+        } catch (e: Throwable) { bmp }
     }
 
     private val permissionLauncher = registerForActivityResult(
@@ -116,7 +155,21 @@ class ReceiptScanActivity : ComponentActivity() {
     }
 
     private fun openCamera() {
-        cameraLauncher.launch(Intent(MediaStore.ACTION_IMAGE_CAPTURE))
+        photoUri = null
+        val i = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+        try {
+            val dir = java.io.File(cacheDir, "camera").apply { mkdirs() }
+            // 한 장만 쓰고 버린다. 쌓이면 캐시만 먹는다.
+            try { dir.listFiles()?.forEach { if (it.isFile) it.delete() } } catch (e: Exception) {}
+            val f = java.io.File(dir, "receipt_${System.currentTimeMillis()}.jpg")
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
+            photoUri = uri
+            i.putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: Exception) {
+            photoUri = null   // 폴백: 썸네일이라도 받는다
+        }
+        cameraLauncher.launch(i)
     }
 
     private fun processReceipt(bitmap: Bitmap) {

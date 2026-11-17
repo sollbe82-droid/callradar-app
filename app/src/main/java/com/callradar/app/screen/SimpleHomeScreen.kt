@@ -407,15 +407,17 @@ fun SimpleHomeScreen(
             //  창이 하나 더 뜨는 게 방해만 됐다. 정산이 필요하면 '기록·정산' 카드로 직접 들어간다.
             // [v93 휴식 확인] 퇴근을 누르면, 운행이 없던 긴 구간이 있었는지 먼저 본다.
             //  있으면 doEnd 전에 물어본다 — doEnd가 근무시간을 확정해 서버로 올리기 때문에 그 전이어야 한다.
+            /* [2026-11-14] 퇴근할 때 뜨던 '쉬신 시간이 있나요?' 확인을 뺀다.
+             *  대표: "장기간 대기 시간도 일시정지로 잡히더라고. 이런 기능은 필요가 없잖아.
+             *        그걸 누르지 않으면 휴식이 아닌 거지."
+             *  맞다. 이 팝업은 1시간 넘게 실차가 없던 구간을 전부 후보로 올렸는데,
+             *  공항 대기줄 3시간도 거기 들어간다. 그건 명백히 근무다.
+             *  앱이 '쉬었을 수도 있는 시간'을 매번 들이미는 것 자체가 틀렸다 —
+             *  휴식은 기사가 휴식 버튼을 누른 시간이고, 안 눌렀으면 휴식이 아니다.
+             *  이제 퇴근은 바로 퇴근이다. (RestGaps 는 쓰는 데가 없어져 다음 정리 때 지운다.) */
             confirmButton = { Button(onClick = {
                 showEndConfirm = false
-                val g = try { com.callradar.app.RestGaps.find(context, workStart, System.currentTimeMillis()) } catch (e: Exception) { emptyList() }
-                if (g.isEmpty()) doEnd() else {
-                    restGaps = g
-                    // 재할당이 아니라 **내용 교체**. 재할당하면 재구성 때 빈 리스트로 되돌아간다(위 주석).
-                    restChecked.clear(); restChecked.addAll(List(g.size) { false })
-                    showRestCheck = true
-                }
+                doEnd()
             }, colors = ButtonDefaults.buttonColors(containerColor = red)) { Text("퇴근", color = Color.White, fontWeight = FontWeight.Bold) } },
             dismissButton = { OutlinedButton(onClick = { showEndConfirm = false }) { Text("계속 근무") } },
             containerColor = AppTheme.card
@@ -735,7 +737,7 @@ fun SimpleHomeScreen(
         // 히어로
         Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = AppTheme.card), shape = RoundedCornerShape(18.dp)) {
             Column(modifier = Modifier.fillMaxWidth().padding(22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(if (!active) "근무 시작 전" else if (paused) "근무 일시정지" else "근무 중 · ${hh}시간 ${mm}분", fontSize = 12.sp, color = if (active && !paused) green else muted)
+                Text(if (!active) "근무 시작 전" else if (paused) "휴식 중 ☕" else "근무 중 · ${hh}시간 ${mm}분", fontSize = 12.sp, color = if (active && !paused) green else muted)
                 Spacer(Modifier.height(8.dp))
                 Text("${String.format("%,d", todayFare)}원", fontSize = 40.sp, fontWeight = FontWeight.Bold, color = if (todayFare > 0) green else muted)
                 /* ★ [완전성 표시] 금액이 안 잡힌 운행이 있으면 '오늘 매출' 이라고만 쓰지 않는다.
@@ -797,7 +799,7 @@ fun SimpleHomeScreen(
                     Button(onClick = doStart, modifier = Modifier.fillMaxWidth().height(50.dp), colors = ButtonDefaults.buttonColors(containerColor = green), shape = RoundedCornerShape(14.dp)) { Text("🟢 출근하기", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(onClick = doPauseResume, modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(12.dp)) { Text(if (paused) "▶ 재개" else "⏸ 일시정지", color = accent, fontWeight = FontWeight.Bold) }
+                        OutlinedButton(onClick = doPauseResume, modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(12.dp)) { Text(if (paused) "▶ 근무 재개" else "☕ 휴식", color = accent, fontWeight = FontWeight.Bold) }
                         Button(onClick = { showEndConfirm = true }, modifier = Modifier.weight(1f).height(46.dp), colors = ButtonDefaults.buttonColors(containerColor = red), shape = RoundedCornerShape(12.dp)) { Text("퇴근", color = Color.White, fontWeight = FontWeight.Bold) }
                     }
                 }

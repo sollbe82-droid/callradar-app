@@ -491,7 +491,11 @@ fun RadarScreen(userId: String, embedded: Boolean = false) {
                             //  단, 주변 3km 추천(1·2순위)은 데이터 없어도 보여준다 — 실측 있는 동네만 오므로 안전.
                             if (gap > 0) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text(o.optString("dest"), color = AppTheme.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                    Column {
+                                        Text(o.optString("dest"), color = AppTheme.text, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                        val rg = o.optString("region", "")
+                                        if (rg.isNotBlank()) Text(rg, color = muted, fontSize = 10.sp)
+                                    }
                                     Text("복귀 평균 ${gap.toInt()}분", color = if (gap <= 10) green else if (gap >= 25) red else accent, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                                 }
                                 Text("이 시간대 · 표본 ${smp}건", color = muted, fontSize = 10.sp)
@@ -515,6 +519,10 @@ fun RadarScreen(userId: String, embedded: Boolean = false) {
                                             color = if (diff > 0) green else accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
+                            } else if (o.optBoolean("notfound")) {
+                                // [2026-11-12] 못 찾은 것과 데이터가 없는 것은 다른 답이다.
+                                //  예전엔 둘 다 '데이터 없음'으로 뭉개고 **내 주변** 동네를 추천했다(정자역→능동·도곡동).
+                                Text("'${o.optString("asked", o.optString("dest"))}' 을(를) 못 찾았어요 — 동네 이름이나 역 이름으로 다시 해보세요", color = red, fontSize = 12.sp)
                             } else Text("${o.optString("dest")} — 이 시간대 데이터가 아직 없어요 (다녀오시면 쌓입니다)", color = muted, fontSize = 12.sp)
                             val nb = o.optJSONArray("nearby")
                             if (nb != null && nb.length() > 0) {

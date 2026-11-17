@@ -40,6 +40,31 @@ class LocalTrackDatabase private constructor(context: Context) :
         } catch (e: Exception) {}
     }
 
+    /**
+     * [2026-11-15] 이 시간 구간의 점들을 **실차로 다시 칠한다.**
+     *
+     *  유저 제보: "투폰 쓰면서 카카오·우버 콜을 따로 잡는데, 폰 연동해놔도 궤적이 회색이에요."
+     *  맞는 지적이다. 실차 판정은 **그 폰의 접근성 이벤트**로만 한다. 카카오폰은 우버 운행을
+     *  모르고 우버폰은 카카오 운행을 모르니, 상대 폰이 운행 중인 동안 내 폰은 공차로 적는다.
+     *  궤적이 폰에 저장되므로 두 폰이 각자 반쪽짜리 그림을 갖게 된다.
+     *
+     *  그런데 **서버는 둘 다 안다** — 두 폰이 같은 계정으로 올리기 때문이다.
+     *  그래서 서버에서 그날 운행 구간을 받아와 그 안에 드는 점을 실차로 칠한다.
+     *  설정도, 폰끼리의 통신도 필요 없다.
+     *
+     *  실차를 **켜기만 한다**(0→1). 끄지 않는다 — 내 폰이 직접 본 실차가 더 확실한데
+     *  서버 목록에 그 운행이 아직 안 올라왔다고 꺼버리면 멀쩡한 기록이 지워진다.
+     *
+     *  @return 실제로 바뀐 점 수
+     */
+    fun markLoadedBetween(fromTs: Long, toTs: Long): Int {
+        if (toTs <= fromTs) return 0
+        return try {
+            writableDatabase.update("track_points", ContentValues().apply { put("loaded", 1) },
+                "ts>=? AND ts<=? AND loaded=0", arrayOf(fromTs.toString(), toTs.toString()))
+        } catch (e: Exception) { 0 }
+    }
+
     /** since(ms) 이후 점들(시간순). 기본 오늘 하루. */
     fun pointsSince(since: Long): List<Pt> {
         val out = ArrayList<Pt>()

@@ -23,8 +23,18 @@ object TrackSync {
     /** 최근(마지막 업로드 이후, 최대 3일) 궤적을 서버에 업로드. 네트워크는 내부 스레드. */
     fun uploadRecent(ctx: Context) { Thread { try { uploadRecentSync(ctx) } catch (e: Exception) {} }.start() }
 
+    /* [2026-11-13] 서버 백업을 **기본 끔**으로 바꾼다.
+     *  확인한 사실: 서버 궤적을 읽는 곳은 '폰 로컬이 비었을 때의 복원' 한 군데뿐이다.
+     *  레이더·귀로·수요·인사이트는 전부 trips 의 출발·도착 좌표를 쓰고 궤적을 안 본다.
+     *  그런데 그 한 벌 때문에 DB의 92%(track_points 773MB + 취급대장 증가분)를 쓰고 있었다.
+     *  개인위치정보를 서버에 두지 않는 편이 기사에게도 안전하고 운영비도 줄어든다.
+     *  기기 변경을 대비하려는 사람만 설정에서 켠다. */
+    fun backupOn(ctx: Context): Boolean =
+        ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getBoolean("track_backup_on", false)
+
     private fun uploadRecentSync(ctx: Context) {
         val prefs = ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("track_backup_on", false)) return   // 기본 끔 — 궤적은 폰에만 남는다
         val uid = prefs.getString("user_id", "") ?: ""
         if (uid.isEmpty()) return
         val last = prefs.getLong("track_upload_ts", 0L)

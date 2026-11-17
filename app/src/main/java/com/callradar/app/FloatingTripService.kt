@@ -19,6 +19,7 @@ import android.location.Geocoder
 import android.location.Location
 import android.os.Build
 import android.os.IBinder
+import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
@@ -91,8 +92,39 @@ class FloatingTripService : Service() {
 
 
     @SuppressLint("ClickableViewAccessibility")
+    companion object {
+        /* [2026-11-13 유저제보] "운행 종료하고 결제수단(카드/현금)을 고르거나 팁·통행료를 넣으려 하면
+         *  인터페이스가 안 먹어서, 무조건 완료부터 누르고 기록에 들어가 고쳐야 한다."
+         *  택시앱 완료 화면의 버튼 자리에 우리 배지가 겹쳐 그 아래 터치를 가로챈 것이다
+         *  (배지는 FLAG_NOT_FOCUSABLE 이라 포커스는 안 뺏지만 **터치는 받는다**).
+         *  → 결제·요금 입력 화면을 보면 배지를 잠깐 비킨다. 기사 조작이 먼저다. */
+        @Volatile var instance: FloatingTripService? = null
+        fun duck(ms: Long) { instance?.duckNow(ms) }
+    }
+
+    private val duckHandler = Handler(Looper.getMainLooper())
+    private var duckRunnable: Runnable? = null
+    @Volatile private var ducked = false
+
+    fun duckNow(ms: Long) {
+        duckRunnable?.let { duckHandler.removeCallbacks(it) }
+        if (!ducked) {
+            ducked = true
+            floatingView?.post { floatingView?.visibility = View.GONE }
+            shotView?.post { shotView?.visibility = View.GONE }
+        }
+        val r = Runnable {
+            ducked = false
+            floatingView?.post { floatingView?.visibility = View.VISIBLE }
+            shotView?.post { shotView?.visibility = View.VISIBLE }
+        }
+        duckRunnable = r
+        duckHandler.postDelayed(r, ms.coerceIn(2000L, 60000L))
+    }
+
     override fun onCreate() {
         super.onCreate()
+        instance = this
         /* [서버 주소 확정] 이 경로는 MainActivity 없이 깨어난다(부팅·알람·접근성·알림).
          *  여기서 안 부르면 이 진입점의 요청이 기본값(운영)으로 나가 검증 환경이 무의미해진다. */
         com.callradar.app.Endpoint.init(this)
@@ -971,6 +1003,8 @@ class FloatingTripService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        instance = null
+        duckRunnable?.let { duckHandler.removeCallbacks(it) }
         try { getSharedPreferences("callradar_prefs", MODE_PRIVATE).edit().putString("overlay_died", java.text.SimpleDateFormat("MM-dd HH:mm:ss").format(java.util.Date()) + " (onDestroy)").apply() } catch (e: Exception) {}
         confirmRunnable?.let { confirmHandler.removeCallbacks(it) }
         autoBadgeRunnable?.let { autoBadgeHandler.removeCallbacks(it) }

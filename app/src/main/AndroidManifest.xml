@@ -140,6 +140,12 @@
             android:exported="false"
             android:label="과거기록 가져오기" />
 
+        <!-- [v3.2] 미터기 전표로 하루 마감 -->
+        <activity
+            android:name=".MeterReceiptActivity"
+            android:exported="false"
+            android:label="전표로 하루 마감" />
+
         <!-- [v19] 기사 디지털 명함 -->
         <activity
             android:name=".NameCardActivity"
@@ -230,6 +236,9 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+            <receiver android:name=".TestPopupReceiver" android:exported="true">
+            <intent-filter><action android:name="com.callradar.app.TEST_HOMEWARD" /></intent-filter>
+        </receiver>
     </application>
 
 </manifest>

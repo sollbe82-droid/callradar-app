@@ -36,6 +36,17 @@ class WorkSessionService : Service() {
     private var lastNotiKm = -1f   // [v32] 알림에 마지막 표시한 km — 0.1km 이상 늘 때만 갱신(스팸 방지)
     private var lastTrackTs = 0L    // [v32] 궤적 점 마지막 기록 시각(저빈도 샘플링)
     private var lastEventChk = 0L   // [GPS행사알림] 주변 대형행사 체크 주기(10분)
+    /* [명함 호출 2026-11-17] 호출 확인은 위치 콜백에 얹으면 안 된다.
+     *  위치 콜백은 정차하면 5분 간격으로 떨어진다(GPS 절전). 그런데 "지금 여기로 와주세요"는
+     *  손님이 길에 서서 기다리는 중이다 — 10분 뒤에 알면 이미 다른 택시를 탔다.
+     *  그래서 근무 중에는 시간으로 돈다. 90초. */
+    private val bookHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val bookTick = object : Runnable {
+        override fun run() {
+            checkNewBookings()
+            bookHandler.postDelayed(this, 90_000L)
+        }
+    }
     private var locThread: android.os.HandlerThread? = null   // [v33] 위치 콜백·DB를 메인 스레드 밖에서 처리(ANR 방지)
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -50,7 +61,14 @@ class WorkSessionService : Service() {
         fusedClient = LocationServices.getFusedLocationProviderClient(this)
         locThread = android.os.HandlerThread("worksession-loc").apply { start() }   // [v33] 위치 콜백 전용 백그라운드 루퍼
         // [v32] 오래된 궤적 정리(7일 이전) — 저장 누수 방지. [v33] 메인 스레드 밖에서.
-        Thread { try { com.callradar.app.LocalTrackDatabase.getInstance(this).purgeBefore(System.currentTimeMillis() - 31L * 86400_000L) } catch (e: Exception) {} }.start()   // [과거날짜] 7→31일 보관(지난 날짜 궤적 조회용)
+        /* [2026-11-13] 31일 → 365일.
+         *  궤적은 이제 폰에만 남는다(서버 백업 기본 끔). 폰 저장공간은 좌표 한 점이 수십 바이트라
+         *  1년을 담아도 몇십 MB다 — 서버 한 벌을 더 들고 있던 이유가 사라졌으니 보관을 늘린다.
+         *  보관일수는 설정으로 바꿀 수 있다(track_retain_days). */
+        Thread { try {
+            val days = getSharedPreferences("callradar_prefs", MODE_PRIVATE).getInt("track_retain_days", 365).coerceIn(7, 1825)
+            com.callradar.app.LocalTrackDatabase.getInstance(this).purgeBefore(System.currentTimeMillis() - days.toLong() * 86400_000L)
+        } catch (e: Exception) {} }.start()
     }
 
     @SuppressLint("MissingPermission")
@@ -77,6 +95,11 @@ class WorkSessionService : Service() {
                 .setMinUpdateDistanceMeters(5f)
                 .build()
             fusedClient.requestLocationUpdates(req, cb, (locThread?.looper ?: Looper.getMainLooper()))   // [v33] 백그라운드 루퍼에서 콜백 → DB/거리계산 메인 스레드 밖
+        } catch (e: Exception) {}
+        // [명함 호출 2026-11-17] 근무 중 90초마다 새 호출 확인. 재시작돼도 중복으로 돌지 않게 먼저 떼고 건다.
+        try {
+            bookHandler.removeCallbacks(bookTick)
+            bookHandler.postDelayed(bookTick, 15_000L)
         } catch (e: Exception) {}
         return START_STICKY
     }
@@ -190,7 +213,6 @@ class WorkSessionService : Service() {
         if (now - lastEventChk >= 10 * 60_000L) {
             lastEventChk = now
             checkNearbyEvents(lat, lng)
-            checkNewBookings()   // [#46] 명함 QR 예약 요청이 오면 근무 중에도 놓치지 않게 알림
         }
         lastLat = lat; lastLng = lng; lastLocTs = nowMs
     }
@@ -235,40 +257,51 @@ class WorkSessionService : Service() {
         }.start()
     }
 
-    // [#46 예약 알림] 새 예약 요청(requested) 중 아직 알리지 않은 건 → 알림. 확인한 id는 prefs에 기록.
+    /* [명함 호출 2026-11-17] 새 호출 확인.
+     *  예전엔 /api/bookings/:uid 로 100건을 통째로 받아 매번 전부 훑었다. 10분에 한 번이라
+     *  견뎠지만 90초마다 그러면 안 된다 — since 이후의 requested 건만 받는다.
+     *  마지막으로 본 id 를 prefs 에 남겨 재시작 후에도 같은 호출을 두 번 알리지 않는다. */
     private fun checkNewBookings() {
         Thread {
             try {
                 val uid = prefs().getString("user_id", "") ?: ""
                 if (uid.isEmpty()) return@Thread
-                val body = (java.net.URL("${com.callradar.app.Endpoint.base}/api/bookings/$uid").openConnection()
+                val since = prefs().getLong("bookings_last_id", 0L)
+                val conn = (java.net.URL("${com.callradar.app.Endpoint.base}/api/bookings/$uid/new?since=$since").openConnection()
                     .apply { com.callradar.app.Auth.tok?.let { t -> if (t.isNotBlank()) setRequestProperty("Authorization", "Bearer $t") } } as java.net.HttpURLConnection)
-                    .apply { connectTimeout = 8000; readTimeout = 15000 }.inputStream.bufferedReader().readText()
-                val arr = org.json.JSONArray(body)
-                val seen = (prefs().getString("bookings_notified", "") ?: "").split(",").filter { it.isNotBlank() }.toMutableSet()
-                var changed = false
+                    .apply { connectTimeout = 8000; readTimeout = 15000 }
+                if (conn.responseCode !in 200..299) return@Thread
+                val arr = org.json.JSONObject(conn.inputStream.bufferedReader().readText()).optJSONArray("items") ?: return@Thread
+                var maxId = since
                 for (i in 0 until arr.length()) {
                     val b = arr.getJSONObject(i)
-                    if (b.optString("status") != "requested") continue
-                    val id = b.optInt("id", 0).toString()
-                    if (id in seen) continue
-                    seen.add(id); changed = true
-                    val nm = b.optString("passenger_name", "").ifBlank { "손님" }
-                    val d = b.optString("ride_date", ""); val t = b.optString("ride_time", "")
-                    val o = b.optString("origin", ""); val ds = b.optString("destination", "")
-                    val txt = "$nm · $d $t · ${o.ifBlank { "?" }} → ${ds.ifBlank { "?" }} — 더보기 > 예약에서 수락/캘린더 등록"
+                    val id = b.optLong("id", 0L)
+                    if (id > maxId) maxId = id
+                    val who = b.optString("passenger_name", "").ifBlank { "손님" }
+                    val from = b.optString("origin", "").ifBlank { "위치 미상" }
+                    val now = b.optBoolean("immediate", false)
+                    val memo = b.optString("memo", "").takeIf { it.isNotBlank() && it != "null" }
+                    val txt = if (now) {
+                        // 즉시 호출은 손님이 길에 서 있다. 어디인지가 제일 먼저 와야 한다.
+                        "$from — $who" + (memo?.let { " · $it" } ?: "") + "\n더보기 > 예약에서 수락"
+                    } else {
+                        val d = b.optString("ride_date", ""); val t = b.optString("ride_time", "")
+                        val dest = b.optString("destination", "")
+                        "$d $t · $from${if (dest.isNotBlank() && dest != "null") " → $dest" else ""} — $who" +
+                            (memo?.let { " · $it" } ?: "") + "\n더보기 > 예약에서 수락"
+                    }
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                        val nm2 = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                        nm2.createNotificationChannel(android.app.NotificationChannel("callradar_booking", "예약 요청", NotificationManager.IMPORTANCE_HIGH))
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                        nm.createNotificationChannel(android.app.NotificationChannel("callradar_booking", "예약·호출 요청", NotificationManager.IMPORTANCE_HIGH))
                         val n = Notification.Builder(this, "callradar_booking")
-                            .setSmallIcon(android.R.drawable.ic_menu_my_calendar)
-                            .setContentTitle("🔔 새 예약 요청")
+                            .setSmallIcon(if (now) android.R.drawable.ic_menu_mylocation else android.R.drawable.ic_menu_my_calendar)
+                            .setContentTitle(if (now) "\uD83D\uDE95 지금 불렀어요" else "\uD83D\uDCC5 새 예약 요청")
                             .setContentText(txt).setStyle(Notification.BigTextStyle().bigText(txt))
                             .setAutoCancel(true).build()
-                        nm2.notify(7950 + (id.toIntOrNull() ?: 0) % 40, n)
+                        nm.notify(7950 + (id % 40).toInt(), n)
                     }
                 }
-                if (changed) prefs().edit().putString("bookings_notified", seen.joinToString(",")).apply()
+                if (maxId > since) prefs().edit().putLong("bookings_last_id", maxId).apply()
             } catch (e: Exception) {}
         }.start()
     }
@@ -399,6 +432,7 @@ class WorkSessionService : Service() {
         callback = null
         try { locThread?.quitSafely() } catch (e: Exception) {}   // [v33] 백그라운드 루퍼 정리
         locThread = null
+        try { bookHandler.removeCallbacks(bookTick) } catch (e: Exception) {}   // [명함 호출] 퇴근하면 호출 확인도 멈춘다
         super.onDestroy()
     }
 }

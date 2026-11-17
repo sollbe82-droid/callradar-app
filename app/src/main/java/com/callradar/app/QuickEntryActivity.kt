@@ -6,6 +6,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -112,9 +114,21 @@ private fun QuickEntry(tripId: Int, localId: Long, dest: String, userId: String,
         onClose()
     }
 
+    /* [2026-11-14 제보] "카테고리 선택창 오류 / 밑에 현금·카드 선택창도 안 떠 있고 /
+     *  운행 마칠 때 한번에 입력하려 하면 아예 눌리지가 않아서 일단 완료 처리하고
+     *  기록 들어가서 수정해야 해요."
+     *
+     *  이 창에 **스크롤이 없었다.** 내용은 금액칸·빠른금액 5개·플랫폼 칩 4개·결제 칩 3개·
+     *  추가금/팁·합계·버튼 두 개로 고정 높이가 꽤 된다. 화면이 작거나 글꼴 배율이 크거나
+     *  '추가금·팁'을 펼치면 다이얼로그가 화면을 넘고, 넘은 부분은 그려지지도 닿지도 않는다.
+     *  그래서 아래쪽 결제 칩이 '안 보이고' 저장 버튼이 '안 눌린다'.
+     *  기능 오류가 아니라 잘림이다 — 스크롤을 주고 높이를 화면 안으로 묶는다.
+     *  저장·나중에 버튼은 스크롤 밖에 고정해 어떤 화면에서도 늘 닿게 한다. */
     Dialog(onDismissRequest = onClose) {
         Surface(shape = RoundedCornerShape(18.dp), color = AppTheme.card) {
             Column(modifier = Modifier.padding(20.dp).fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())) {
                 Text("운행 완료 — 요금 입력", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = AppTheme.text)
                 if (dest.isNotBlank() && dest != "도착(미상)") Text("도착: ${dest}", fontSize = 12.sp, color = muted, modifier = Modifier.padding(top = 2.dp))
                 Spacer(Modifier.height(14.dp))
@@ -165,6 +179,7 @@ private fun QuickEntry(tripId: Int, localId: Long, dest: String, userId: String,
                         }
                     }
                 }
+            }   // ← 스크롤 영역 끝. 아래 버튼은 고정이라 화면이 작아도 늘 닿는다.
                 val liveTotal = (fare.toIntOrNull() ?: 0) + (tip.toIntOrNull() ?: 0) + (promo.toIntOrNull() ?: 0)
                 if (liveTotal > 0) { Spacer(Modifier.height(10.dp)); Text("합계 ${String.format("%,d", liveTotal)}원", fontSize = 15.sp, color = accent, fontWeight = FontWeight.Bold) }
 

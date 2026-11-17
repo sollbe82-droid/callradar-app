@@ -46,6 +46,58 @@ fun DriverMapScreen(userId: String, onBack: () -> Unit, embedded: Boolean = fals
     var status by remember { mutableStateOf("불러오는 중…") }
     var authFailed by remember { mutableStateOf(false) }
 
+    /* [유저제보 2026-11-17] "지도 누르니까 위치를 못 잡아. 허용이 안 된대."
+     *  원인: 이 화면은 좌표를 LocationTrackingService.currentLat 에서만 읽었다.
+     *   그 서비스는 **근무 중에만** 돈다. 퇴근 상태로 지도를 열면 좌표가 0 이라
+     *   서울시청이 뜨고, '내 위치' 를 눌러도 if(la!=0.0) 에 걸려 아무 일도 안 일어난다 —
+     *   눌러도 반응이 없으니 권한 문제로 보이고, 설정을 뒤지게 된다.
+     *  고침: 지도가 스스로 한 번 측위한다. 권한이 없으면 그 자리에서 요청한다. */
+    var myLat by remember { mutableStateOf(0.0) }
+    var myLng by remember { mutableStateOf(0.0) }
+    var locMsg by remember { mutableStateOf("") }
+    fun curLat() = if (myLat != 0.0) myLat else com.callradar.app.LocationTrackingService.currentLat
+    fun curLng() = if (myLng != 0.0) myLng else com.callradar.app.LocationTrackingService.currentLng
+    fun hasLocPerm() =
+        androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+        androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun fetchMyLocation(moveCamera: Boolean) {
+        if (!hasLocPerm()) return
+        try {
+            val fused = com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(ctx)
+            fused.getCurrentLocation(com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY, null)
+                .addOnSuccessListener { loc ->
+                    if (loc == null) {
+                        // 콜드 스타트에서 null 이 올 수 있다 — 마지막으로 알려진 위치라도 쓴다.
+                        try {
+                            fused.lastLocation.addOnSuccessListener { last ->
+                                if (last != null) {
+                                    myLat = last.latitude; myLng = last.longitude; locMsg = ""
+                                    if (moveCamera) mapRef?.moveCamera(com.kakao.vectormap.camera.CameraUpdateFactory.newCenterPosition(com.kakao.vectormap.LatLng.from(myLat, myLng), 15))
+                                } else locMsg = "위치를 못 받았어요 — 하늘이 보이는 곳에서 다시 눌러주세요"
+                            }
+                        } catch (e: SecurityException) {}
+                        return@addOnSuccessListener
+                    }
+                    myLat = loc.latitude; myLng = loc.longitude; locMsg = ""
+                    if (moveCamera) mapRef?.moveCamera(com.kakao.vectormap.camera.CameraUpdateFactory.newCenterPosition(com.kakao.vectormap.LatLng.from(myLat, myLng), 15))
+                }
+                .addOnFailureListener { locMsg = "위치를 못 받았어요" }
+        } catch (e: SecurityException) { locMsg = "위치 권한이 필요해요" }
+        catch (e: Exception) { locMsg = "위치를 못 받았어요" }
+    }
+
+    val locLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { res ->
+        if (res.values.any { it }) { locMsg = ""; fetchMyLocation(true) }
+        else locMsg = "위치 권한을 끄면 지도가 내 자리를 못 찾아요 (설정 > 앱 > 콜레이더 > 권한)"
+    }
+    fun askOrFetch(moveCamera: Boolean) {
+        if (hasLocPerm()) fetchMyLocation(moveCamera)
+        else locLauncher.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
+
     val hasKey = BuildConfig.KAKAO_NATIVE_KEY.isNotBlank()
 
     Column(Modifier.fillMaxSize().background(AppTheme.bg)) {
@@ -90,13 +142,15 @@ fun DriverMapScreen(userId: String, onBack: () -> Unit, embedded: Boolean = fals
                 ctx.getSharedPreferences("callradar_prefs", android.content.Context.MODE_PRIVATE).getInt("day_start_hour", 0))   // [영업일 반영]
         }
 
-        // [#1] 지도 열릴 때 내 위치로 중심 (GPS 준비되면 1회)
+        // [#1] 지도 열릴 때 내 위치로 중심.
+        //  [2026-11-17] 서비스 좌표가 있으면 바로 쓰고, 없으면 지도가 직접 한 번 측위한다.
+        //   예전엔 여기서 끝이라 퇴근 상태에서는 늘 서울시청이었다.
         LaunchedEffect(mapRef) {
             val km = mapRef ?: return@LaunchedEffect
             kotlinx.coroutines.delay(600)
-            val la = com.callradar.app.LocationTrackingService.currentLat
-            val ln = com.callradar.app.LocationTrackingService.currentLng
+            val la = curLat(); val ln = curLng()
             if (la != 0.0 || ln != 0.0) km.moveCamera(com.kakao.vectormap.camera.CameraUpdateFactory.newCenterPosition(com.kakao.vectormap.LatLng.from(la, ln), 14))
+            askOrFetch(la == 0.0 && ln == 0.0)
         }
 
         // [v54 ④] 내 위치 마커 — 파란 점을 현재 GPS에 찍고 2초마다 따라 이동(네비처럼). 핫존 필터가 레이어를 비우면 다음 틱에 재생성.
@@ -109,8 +163,7 @@ fun DriverMapScreen(userId: String, onBack: () -> Unit, embedded: Boolean = fals
             val myStyle = mgr.addLabelStyles(com.kakao.vectormap.label.LabelStyles.from(com.kakao.vectormap.label.LabelStyle.from(circleBmp(0xFF2563EB.toInt(), 22, density))))
             var myLoc: com.kakao.vectormap.label.Label? = null
             while (true) {
-                val la = com.callradar.app.LocationTrackingService.currentLat
-                val ln = com.callradar.app.LocationTrackingService.currentLng
+                val la = curLat(); val ln = curLng()
                 if (la != 0.0 || ln != 0.0) {
                     val pos = com.kakao.vectormap.LatLng.from(la, ln)
                     try {
@@ -167,9 +220,9 @@ fun DriverMapScreen(userId: String, onBack: () -> Unit, embedded: Boolean = fals
                 Modifier.align(Alignment.BottomEnd).padding(12.dp)
                     .background(Color(0xFF2563EB).copy(alpha = 0.92f), RoundedCornerShape(24.dp))
                     .clickable {
-                        val la = com.callradar.app.LocationTrackingService.currentLat
-                        val ln = com.callradar.app.LocationTrackingService.currentLng
+                        val la = curLat(); val ln = curLng()
                         if (la != 0.0 || ln != 0.0) mapRef?.moveCamera(com.kakao.vectormap.camera.CameraUpdateFactory.newCenterPosition(com.kakao.vectormap.LatLng.from(la, ln), 15))
+                        askOrFetch(true)   // 좌표가 없으면 그 자리에서 받아온다(없으면 권한부터)
                     }
                     .padding(horizontal = 13.dp, vertical = 9.dp)
             ) {
@@ -195,6 +248,8 @@ fun DriverMapScreen(userId: String, onBack: () -> Unit, embedded: Boolean = fals
                     } else {
                         Text("내 운행 밀도 · 출발지 기준", color = AppTheme.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                         Text(status, color = muted, fontSize = 11.sp)
+                        // [2026-11-17] 위치를 못 잡은 이유를 말해준다. 전에는 아무 말 없이 서울시청이었다.
+                        if (locMsg.isNotBlank()) Text(locMsg, color = Color(0xFFF59E0B), fontSize = 11.sp)
                         Spacer(Modifier.height(6.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Legend(Color(0xFF22C55E), "적음")

@@ -535,9 +535,25 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                     val verLabel = remember { try { val pi = context.packageManager.getPackageInfo(context.packageName, 0); val vc = if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode.toInt() else @Suppress("DEPRECATION") pi.versionCode; "v${pi.versionName}·$vc" } catch (e: Exception) { "" } }
                     if (verLabel.isNotBlank()) Text(verLabel, fontSize = 10.sp, color = muted, modifier = Modifier.clickable { showAdminDialog = true })
                 }
+                /* [2026-11-15] 기사 고유번호(가입 순번)를 아이디 옆에 붙인다.
+                 *  대표 지시: "기사들 가입하면은 고유 번호 있잖아. 나는 1번이잖아.
+                 *             그것도 자동으로 표기하게 만들자. 아이디 옆에."
+                 *  user_id 가 그 번호다 — 서버에서 받아오지 않고 이미 폰에 있는 값을 쓴다. */
+                val uidLabel = remember {
+                    val u = context.getSharedPreferences("callradar_prefs", android.content.Context.MODE_PRIVATE)
+                        .getString("user_id", "") ?: ""
+                    if (u.isNotBlank()) "#$u" else ""
+                }
                 profile?.let { p ->
-                    Text(buildString { append(p.nickname); if (p.carNumber.isNotEmpty()) append(" · ${p.carNumber}") }, fontSize = 12.sp, color = muted)
-                } ?: Text("${nickname}님", fontSize = 12.sp, color = muted)
+                    Text(buildString {
+                        append(p.nickname)
+                        if (uidLabel.isNotEmpty()) append(" $uidLabel")
+                        if (p.carNumber.isNotEmpty()) append(" · ${p.carNumber}")
+                    }, fontSize = 12.sp, color = muted)
+                } ?: Text(buildString {
+                    append(nickname); append("님")
+                    if (uidLabel.isNotEmpty()) append(" $uidLabel")
+                }, fontSize = 12.sp, color = muted)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 // [모드 전환] 홈 상단 원터치 — 간편모드로 (반대편에도 동일 버튼, 언제든 왕복)
@@ -1133,7 +1149,7 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                         Column(modifier = Modifier.padding(18.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column {
-                                    Text(if (!active) "근무 세션" else if (paused) "근무 일시정지 ⏸" else "근무 중 🟢", fontSize = 12.sp, color = muted)
+                                    Text(if (!active) "근무 세션" else if (paused) "휴식 중 ☕" else "근무 중 🟢", fontSize = 12.sp, color = muted)
                                     Text(if (!active) "출근을 눌러 시작" else String.format("%d시간 %02d분", hh, mm), fontSize = 26.sp, fontWeight = FontWeight.Bold, color = if (!active) muted else AppTheme.text)
                                 }
                                 if (active) Column(horizontalAlignment = Alignment.End) {
@@ -1203,7 +1219,7 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                                         Column(Modifier.weight(1f)) {
                                             Text("$hhmm 자동 재개됨", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = accent)
                                             Text(
-                                                if (why.isBlank()) "일시정지가 풀렸어요" else "$why 으로 일시정지가 풀렸어요",
+                                                if (why.isBlank()) "휴식이 끝났어요" else "$why 으로 휴식이 끝났어요",
                                                 fontSize = 10.sp, color = muted
                                             )
                                         }
@@ -1296,7 +1312,7 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                                         else { pauseStart = t; prefs.edit().putLong("work_pause_start", t).apply()
                                             com.callradar.app.WorkSegments.close(context, t)  // [근무 구간] 일시정지 → 구간 닫기
                                             pushWorkSession(workStart, pausedTotal, t, prefs.getInt("work_start_fare", 0)); stopMeter() }
-                                    }, modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(10.dp)) { Text(if (paused) "▶ 재개" else "⏸ 일시정지", color = accent, fontWeight = FontWeight.Bold) }
+                                    }, modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(10.dp)) { Text(if (paused) "▶ 근무 재개" else "☕ 휴식", color = accent, fontWeight = FontWeight.Bold) }
                                     Button(onClick = { showEndConfirm = true }, modifier = Modifier.weight(1f).height(46.dp), colors = ButtonDefaults.buttonColors(containerColor = red), shape = RoundedCornerShape(10.dp)) { Text("🔴 퇴근", color = Color.White, fontWeight = FontWeight.Bold) }
                                 }
                             }

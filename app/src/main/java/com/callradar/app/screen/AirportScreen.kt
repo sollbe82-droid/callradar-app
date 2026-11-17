@@ -75,8 +75,13 @@ data class TerminalData(
     val upcomingPax: Int,
     val nextFlight: NextFlight?,
     val hourly: List<HourlyPax> = emptyList(),
-    val in30Srv: Int = -1,   // [⑥] 서버 계산 30분 내 도착 인원 (sch 폴백 포함, -1=미제공)
-    val in60Srv: Int = -1
+    val in30Srv: Int = -1,   // [⑥] 서버 계산 30분 내 도착 인원 (승객예고 기반, -1=미제공)
+    val in60Srv: Int = -1,
+    /* [2026-11-14] 도착 뒤 경과 시간 기준. 미래 편엔 인원이 없어 '앞으로 N분'이 항상 0이었다.
+     *  이쪽은 이미 내린 편이라 항상 값이 있다. */
+    val justLanded: Int = 0,   // 방금 내림 (0~20분 전 도착) — 아직 심사 중
+    val comingOut: Int = 0,    // 지금 나오는 중 (20~50분 전)
+    val clearing: Int = 0      // 거의 다 빠짐 (50~90분 전)
 )
 data class PhraseCard(
     val id: String, val korean: String, val english: String,
@@ -310,7 +315,8 @@ fun AirportScreen() {
                         return TerminalData(taxi, fList,
                             obj.optInt("immigrationTotal",0), obj.optInt("upcomingCount",0),
                             obj.optInt("upcomingPax",0), nextFlight, hList,
-                            obj.optInt("in30Pax",-1), obj.optInt("in60Pax",-1))
+                            obj.optInt("in30Pax",-1), obj.optInt("in60Pax",-1),
+                            obj.optInt("justLanded",0), obj.optInt("comingOut",0), obj.optInt("clearing",0))
                     }
 
                     t1Data = parseTerminal("t1")
@@ -488,18 +494,29 @@ fun AirportScreen() {
                                     Spacer(Modifier.height(10.dp))
                                     HorizontalDivider(color = AppTheme.surface2)
                                     Spacer(Modifier.height(10.dp))
+                                    /* [2026-11-14] '30분/1시간 내 도착 예정'은 거의 항상 0이었다.
+                                     *  공항 API 가 미래 편에는 인원을 주지 않기 때문이다(실측: 인원 붙은 편은
+                                     *  전부 과거 -4~-88분, 미래 편은 전부 0). 앞을 보는 창은 고쳐도 빈다.
+                                     *  대신 **도착 뒤 얼마나 지났나**로 보여준다 — 기사가 실제로 묻는 건
+                                     *  "지금 가면 만나나?"이고, 그건 이미 내린 편으로 답할 수 있다. */
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Column {
-                                            Text("30분 내 도착 예정", fontSize = 11.sp, color = muted)
-                                            Text("+${String.format("%,d", in30)} 명", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = if (in30 > 300) red else accent)
+                                            Text("지금 나오는 중", fontSize = 11.sp, color = muted)
+                                            Text("${String.format("%,d", curData?.comingOut ?: 0)} 명", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = if ((curData?.comingOut ?: 0) > 300) red else green)
                                         }
                                         Column(horizontalAlignment = Alignment.End) {
-                                            Text("1시간 내 도착 예정", fontSize = 11.sp, color = muted)
-                                            Text("+${String.format("%,d", in60)} 명", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = if (in60 > 600) red else accent)
+                                            Text("방금 내림 · 심사 중", fontSize = 11.sp, color = muted)
+                                            Text("${String.format("%,d", curData?.justLanded ?: 0)} 명", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = accent)
                                         }
                                     }
                                     Spacer(Modifier.height(4.dp))
-                                    Text("도착편 예정시각·탑승인원 기준 예상치예요", fontSize = 10.sp, color = muted)
+                                    Text("랜딩 후 30분~1시간이면 나와요 · 내린 지 30~60분 된 편 기준", fontSize = 10.sp, color = muted)
+                                    // 예보(승객예고)가 있을 때만 '앞으로'를 보여준다. 없으면 아예 안 쓴다 — 0명이라고 하지 않는다.
+                                    if (in30 > 0 || in60 > 0) {
+                                        Spacer(Modifier.height(6.dp))
+                                        Text("앞으로 30분 +${String.format("%,d", in30)}명 · 1시간 +${String.format("%,d", in60)}명 (예보)",
+                                            fontSize = 10.sp, color = muted)
+                                    }
                                 }
                                 }   // [v107] paxOk else 끝 — 승객 수가 있을 때만 보여주는 블록
                             }

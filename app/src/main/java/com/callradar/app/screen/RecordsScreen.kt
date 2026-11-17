@@ -163,7 +163,11 @@ private fun shareDayRecordsImage(context: android.content.Context, dateLabel: St
 
 data class TripRecord(val id: Int, val origin: String, val destination: String, val fare: Int, val platform: String, val time: String, val date: String, val paymentType: String = "auto", val endTime: String = "", val rawDate: String = "", val tip: Int = 0, val promo: Int = 0, val promoType: String = "", val startMs: Long = 0L, val endMs: Long = 0L, val toll: Int = 0)
 data class DailyRecord(val date: String, val tripCount: Int, val totalFare: Int, val cardFare: Int = 0, val cashFare: Int = 0, val expense: Int = 0)
-data class ExpenseRecord(val id: Int, val category: String, val amount: Int, val expenseType: String, val memo: String, val date: String, val liters: Double = 0.0)
+/* [대표 제보 2026-11-17] "4일 지출을 적었는데 17일로 저장됐고, 4일로 바꿔 저장해도 안 바뀐다."
+ *   ① 수정 화면을 열 때 날짜를 원본에서 채우지 않았다 → 직전에 쓰던 값(오늘)이 남았다.
+ *   ② 저장할 때 expense_date 를 아예 안 보냈다("날짜는 유지"라고 주석까지 달려 있었다).
+ *  date 는 "11/04 (수)" 처럼 보여주려고 만든 문자열이라 되돌려 쓸 수 없다 → isoDate 를 따로 든다. */
+data class ExpenseRecord(val id: Int, val category: String, val amount: Int, val expenseType: String, val memo: String, val date: String, val liters: Double = 0.0, val isoDate: String = "")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -236,9 +240,7 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
     //    과거 연료 지출은 `리터 × (단가 − 할인)` 으로 **이미 깎인 금액**이 저장돼 있어서,
     //    같은 값을 월 합계에서 또 빼면 그 달들이 이중차감된다.
     //    새 키는 0 으로 시작하므로 기존 기사는 화면이 그대로고, 넣는 순간부터 맞는다.
-    var fuelDiscPerL by remember { mutableStateOf(expensePrefs.getInt("lpg_disc_per_l", 0)) }
-    var showDiscDialog by remember { mutableStateOf(false) }
-    var discInput by remember { mutableStateOf("") }
+    var showLpgSheet2 by remember { mutableStateOf(false) }
     var expenseType by remember { mutableStateOf("business") }
     var expenseTaxDeductible by remember { mutableStateOf(true) }   // [v32] 세금적용(경비 인정) 여부
     var expenseMemo by remember { mutableStateOf("") }
@@ -534,7 +536,8 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                     val obj = arr.getJSONObject(i)
                     val rawTime = obj.optString("created_at", "")
                     val formattedDate = try { val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.getDefault()); sdf.timeZone = TimeZone.getTimeZone("UTC"); val date = sdf.parse(rawTime); val out = SimpleDateFormat("MM/dd (E)", Locale.KOREA); out.timeZone = TimeZone.getTimeZone("Asia/Seoul"); out.format(date!!) } catch (e: Exception) { "" }
-                    list.add(ExpenseRecord(obj.optInt("id", 0), obj.optString("category", ""), obj.optInt("amount", 0), obj.optString("expense_type", "business"), obj.optString("memo", ""), formattedDate, obj.optDouble("liters", 0.0)))
+                    val isoDate = try { val sdf2 = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.getDefault()); sdf2.timeZone = TimeZone.getTimeZone("UTC"); val d2 = sdf2.parse(rawTime); val out2 = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA); out2.timeZone = TimeZone.getTimeZone("Asia/Seoul"); out2.format(d2!!) } catch (e: Exception) { "" }
+                    list.add(ExpenseRecord(obj.optInt("id", 0), obj.optString("category", ""), obj.optInt("amount", 0), obj.optString("expense_type", "business"), obj.optString("memo", ""), formattedDate, obj.optDouble("liters", 0.0), isoDate))
                 }
                 expenses = list
             } catch (e: Exception) { }
@@ -581,11 +584,40 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                 val unitLabel = if (expenseCategory == "전기") "충전량 (kWh)" else "리터 (L)"
                 val priceLabel = if (expenseCategory == "전기") "단가 (원/kWh)" else "단가 (원/L)"
                 if (isFuel && editingExpenseId != null) {
-                    // [유저제보] 수정 모드에도 충전량 칸을 준다.
-                    //  금액은 직접 입력하게 두고(원본 금액을 함부로 다시 계산하면 값이 바뀐다),
-                    //  충전량만 따로 고칠 수 있게 한다. 연비·정산에 쓰이는 값이라 빠지면 안 된다.
-                    OutlinedTextField(value = expenseLiters, onValueChange = { expenseLiters = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text(unitLabel, color = muted) }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Color(0xFF374151), focusedTextColor = AppTheme.text, unfocusedTextColor = AppTheme.text))
+                    /* [대표 요청 2026-11-17] "리터만 적으면 가격 계산되게."
+                     *  수정 화면에는 단가 칸도 계산도 없었다 — 추가 화면에만 있었다.
+                     *  그래서 리터를 고치면 금액은 손으로 다시 쳐야 했고, 둘이 어긋난 채 저장되기 쉬웠다.
+                     *
+                     *  단가는 저장돼 있던 금액÷리터로 역산해 미리 채운다(이 화면을 열 때 1회).
+                     *  리터만 고치면 아래에 "금액 ○○원 넣기" 가 뜬다.
+                     *  금액을 말없이 덮어쓰지는 않는다 — 영수증에 찍힌 값이 날아가면 안 된다.
+                     *  이건 추가 화면에서 이미 지키던 규칙이고, 수정 화면도 같아야 한다. */
+                    LaunchedEffect(editingExpenseId) {
+                        if (lpgPrice.isBlank()) {
+                            val q = expenseLiters.toDoubleOrNull() ?: 0.0
+                            val a = expenseAmount.toDoubleOrNull() ?: 0.0
+                            if (q > 0.0 && a > 0.0) lpgPrice = Math.round(a / q).toString()
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(value = expenseLiters, onValueChange = { expenseLiters = it.filter { c -> c.isDigit() || c == '.' } }, label = { Text(unitLabel, color = muted) }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Color(0xFF374151), focusedTextColor = AppTheme.text, unfocusedTextColor = AppTheme.text))
+                        OutlinedTextField(value = lpgPrice, onValueChange = { lpgPrice = it.filter { c -> c.isDigit() } }, label = { Text(priceLabel, color = muted) }, modifier = Modifier.weight(1f), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Color(0xFF374151), focusedTextColor = AppTheme.text, unfocusedTextColor = AppTheme.text))
+                    }
                     OutlinedTextField(value = expenseAmount, onValueChange = { expenseAmount = it.filter { c -> c.isDigit() } }, label = { Text("금액 (원)", color = muted) }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Color(0xFF374151), focusedTextColor = AppTheme.text, unfocusedTextColor = AppTheme.text))
+
+                    // 리터·단가로 나온 금액이 지금 적힌 금액과 다르면 "넣기" 를 띄운다. 같으면 조용하다.
+                    val eQty = expenseLiters.toDoubleOrNull() ?: 0.0
+                    val ePrice = lpgPrice.toDoubleOrNull() ?: 0.0
+                    val eCalc = if (eQty > 0.0 && ePrice > 0.0) Math.round(eQty * ePrice) else 0L
+                    if (eCalc > 0L && eCalc.toString() != expenseAmount) {
+                        OutlinedButton(
+                            onClick = { expenseAmount = eCalc.toString() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = green),
+                            modifier = Modifier.padding(top = 6.dp)
+                        ) { Text("금액 ${String.format("%,d", eCalc)}원 넣기", fontSize = 12.sp) }
+                    }
                 } else if (isFuel) {
                     // ── [2026-08-29 대표 결정] 연료 입력은 **수동이 기본**이다 ──────────────
                     //  "OCR 기능이 영 좋지 않아. 개발·테스트 시간을 쏟는 건 비효율적 같아."
@@ -677,13 +709,15 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                             val cat = expenseCategory; val etype = expenseType; val taxD = expenseTaxDeductible; val edate = expenseDate
                             val litersF = if (isLpg) liters else 0.0; val ppl = if (isLpg) price else 0
                             if (editId != null) {
-                                // [지출수정] 기존 항목 PUT 업데이트(날짜는 유지 — expense_date 미전송). 온라인 필요.
+                                // [지출수정] 기존 항목 PUT 업데이트. 온라인 필요.
+                                //  [2026-11-17] 날짜도 보낸다. 예전엔 일부러 뺐는데, 그래서 기사가
+                                //   날짜를 고쳐도 조용히 안 바뀌었다 — 고칠 수 있게 칸은 보여주면서.
                                 scope.launch {
                                     val ok = withContext(Dispatchers.IO) {
                                         try {
                                             // [유저제보] 리터를 같이 보낸다. 예전엔 PUT 본문에 아예 없어서
                                             //  수정만 하면 리터가 사라졌다(연비·정산이 틀어지는 원인).
-                                            val json = JSONObject().apply { put("user_id", userId); put("category", cat); put("amount", amt); put("expense_type", etype); put("tax_deductible", taxD); put("memo", memoFull); put("liters", expenseLiters.toDoubleOrNull() ?: 0.0) }
+                                            val json = JSONObject().apply { put("user_id", userId); put("category", cat); put("amount", amt); put("expense_type", etype); put("tax_deductible", taxD); put("memo", memoFull); put("liters", expenseLiters.toDoubleOrNull() ?: 0.0); put("expense_date", edate); if (isLpg) put("price_per_liter", ppl) }
                                             val conn = (URL("$SERVER_URL/api/expenses/$editId").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply { requestMethod = "PUT"; setRequestProperty("Content-Type", "application/json"); doOutput = true; connectTimeout = 8000; readTimeout = 15000 }
                                             conn.outputStream.use { it.write(json.toString().toByteArray(Charsets.UTF_8)); it.flush() }
                                             conn.responseCode in 200..299
@@ -724,43 +758,10 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
     //  총할인액은 저장하지 않는다. `리터당 × 월 총리터` 로 **항상 다시 계산**되므로
     //  월 중에 주유가 늘어도 자동으로 맞는다(굳혀 저장하면 그 순간부터 틀어진다).
     val fuelLitersAllPreview = expenses.filter { it.category == "LPG" || it.category == "전기" }.sumOf { it.liters }
-    if (showDiscDialog) {
-        AlertDialog(
-            onDismissRequest = { showDiscDialog = false },
-            title = { Text("리터당 할인액", color = AppTheme.text, fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    Text("회사·제휴카드에서 리터당 얼마씩 깎아 주는 금액입니다.\n이 값 × 이번 달 총 사용량 = 월 총할인액",
-                        color = Color(0xFF9CA3AF), fontSize = 13.sp)
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = discInput,
-                        onValueChange = { discInput = it.filter { c -> c.isDigit() }.take(4) },
-                        label = { Text("원/L", color = muted) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Color(0xFF374151), focusedTextColor = AppTheme.text, unfocusedTextColor = AppTheme.text)
-                    )
-                    val d = discInput.toIntOrNull() ?: 0
-                    // 미리보기 — 저장 전에 얼마가 되는지 보여준다.
-                    if (d > 0) Text("이번 달 ${String.format("%.1f", fuelLitersAllPreview)} × ${d}원 = ${String.format("%,d", (fuelLitersAllPreview * d).toInt())}원",
-                        color = green, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
-                    if (d > 500) Text("리터당 할인이 500원을 넘습니다. 월 총액을 적으신 건 아닌가요?",
-                        color = red, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val d = (discInput.toIntOrNull() ?: 0).coerceIn(0, 9999)
-                    fuelDiscPerL = d
-                    expensePrefs.edit().putInt("lpg_disc_per_l", d).apply()
-                    showDiscDialog = false
-                }, colors = ButtonDefaults.buttonColors(containerColor = accent)) { Text("저장", color = Color.Black, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = { OutlinedButton(onClick = { showDiscDialog = false }) { Text("취소") } },
-            containerColor = AppTheme.card
-        )
+    val fuelSpendPreview = expenses.filter { it.category == "LPG" || it.category == "전기" }.sumOf { it.amount }
+    if (showLpgSheet2) {
+        LpgSettlementDialog(liters = fuelLitersAllPreview, receipt = fuelSpendPreview,
+            onDismiss = { showLpgSheet2 = false })
     }
 
     // 지출 삭제 확인
@@ -887,10 +888,11 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                 val personalTotal = expenses.filter { it.expenseType == "personal" }.sumOf { it.amount }
                 // [v53 4-b] LPG 총 리터 요약 — 도급·법인 기사용.
                 val lpgLiters = expenses.filter { it.category == "LPG" }.sumOf { it.liters }
-                // [2026-08-29] 할인은 이제 여기서 한 번만 계산한다 — `리터당 × 월 총리터`.
-                //  지출 행 금액은 영수증 그대로라 이중차감이 원리적으로 불가능하다.
+                /* [2026-08-29] 할인은 지출 행이 아니라 여기서 한 번만 뺀다 —
+                 *  지출 행 금액은 영수증 그대로라 이중차감이 원리적으로 불가능하다.
+                 *  [2026-11-17] 그 계산은 LpgSettle 로 옮겼다. 기사 유형(도급·월급제·개인·조합)에 따라
+                 *  할인이 있는지부터 달라져서, 한 곳에서 판단해야 두 화면이 같은 말을 한다. */
                 val fuelLitersAll = expenses.filter { it.category == "LPG" || it.category == "전기" }.sumOf { it.liters }
-                val discountTotal = (fuelLitersAll * fuelDiscPerL).toInt()
                 // 연료 지출 합계 — 리터를 안 적은 행도 **금액은 실제로 나간 돈**이라 여기엔 다 들어간다.
                 val fuelSpend = expenses.filter { it.category == "LPG" || it.category == "전기" }.sumOf { it.amount }
                 // [대표 지시] 리터 미입력은 붉게 표기하고 몇 건인지 알린다. 과거 데이터는 덮어쓰지 않고 기사가 채우게 한다.
@@ -941,25 +943,31 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                                     Text("연료 지출 합계", fontSize = 13.sp, color = muted)
                                     Text("-${String.format("%,d", fuelSpend)}원", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = red)
                                 }
-                                // 리터당 할인액 — 눌러서 넣는다. 값이 없으면 넣으라고 말해준다.
-                                Row(modifier = Modifier.fillMaxWidth().clickable {
-                                        discInput = if (fuelDiscPerL > 0) fuelDiscPerL.toString() else ""
-                                        showDiscDialog = true
-                                    }.padding(vertical = 3.dp),
+                                /* [2026-11-17] 여기도 같은 'LPG 정산' 화면을 연다.
+                                 *  전에는 이 카드 안에만 할인 입력이 있었다 — 기사가 LPG 금액을 보는
+                                 *  월별 탭에는 없어서, 같은 LPG를 두 화면이 다른 금액으로 말했다. */
+                                val lpgRes2 = com.callradar.app.screen.LpgSettle.compute(ctx, fuelLitersAll, fuelSpend)
+                                Row(modifier = Modifier.fillMaxWidth().clickable { showLpgSheet2 = true }.padding(vertical = 3.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("리터당 할인액", fontSize = 13.sp, color = muted)
-                                    Text(if (fuelDiscPerL > 0) "${String.format("%,d", fuelDiscPerL)}원/L  ✏️" else "눌러서 넣기",
+                                    Text("LPG 정산 (${lpgRes2.payer.label})", fontSize = 13.sp, color = muted)
+                                    Text(if (lpgRes2.discount > 0 || lpgRes2.refund > 0 || lpgRes2.payer == LpgPayer.SALARY) "고치기  ✏️" else "눌러서 맞추기  ✏️",
                                         fontSize = 13.sp, fontWeight = FontWeight.Bold, color = accent)
                                 }
-                                if (discountTotal > 0) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("월 총할인액 (${String.format("%,d", fuelDiscPerL)} × ${String.format("%.1f", fuelLitersAll)})", fontSize = 12.sp, color = muted)
-                                        Text("+${String.format("%,d", discountTotal)}원", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = green)
+                                if (lpgRes2.payer == LpgPayer.SALARY) {
+                                    Text("가스는 회사 부담 — 내 부담에 넣지 않습니다", fontSize = 11.sp, color = green)
+                                } else if (lpgRes2.discount > 0 || lpgRes2.refund > 0) {
+                                    if (lpgRes2.discount > 0) Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("회사 할인", fontSize = 12.sp, color = muted)
+                                        Text("+${String.format("%,d", lpgRes2.discount)}원", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = green)
+                                    }
+                                    if (lpgRes2.refund > 0) Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(if (lpgRes2.payer == LpgPayer.PERSONAL) "유가보조금" else "환급 / 보조금", fontSize = 12.sp, color = muted)
+                                        Text("+${String.format("%,d", lpgRes2.refund)}원", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = green)
                                     }
                                     HorizontalDivider(color = Color(0xFF374151), modifier = Modifier.padding(vertical = 4.dp))
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text("월 실부담", fontSize = 13.sp, color = AppTheme.text)
-                                        Text("-${String.format("%,d", (fuelSpend - discountTotal).coerceAtLeast(0))}원", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = red)
+                                        Text("-${String.format("%,d", lpgRes2.net)}원", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = red)
                                     }
                                 }
                                 // 리터 미입력 경고 — 할인·연비·평균단가가 전부 리터를 분모로 쓴다.
@@ -982,6 +990,8 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                                 //  ExpenseRecord 는 예전부터 liters 를 들고 있었는데 프리필을 안 해서
                                 //  "원본 리터가 없다"는 전제로 칸까지 숨겨져 있었다.
                                 expenseLiters = if (exp.liters > 0) (if (exp.liters % 1.0 == 0.0) exp.liters.toInt().toString() else exp.liters.toString()) else ""
+                                lpgPrice = ""   // 단가는 비워 둔다 — 수정 화면이 금액÷리터로 역산해 채운다
+                                expenseDate = exp.isoDate.ifBlank { todayStr }   // 안 채우면 직전 값(오늘)이 남는다
                                 showExpenseDialog = true }, colors = CardDefaults.cardColors(containerColor = card), shape = RoundedCornerShape(10.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(modifier = Modifier.weight(1f)) {
@@ -1028,6 +1038,8 @@ private fun CalendarView(userId: String) {
     var monthBusinessExp by remember { mutableStateOf(0) }
     val monthPrefs = ctx.getSharedPreferences("callradar_prefs", android.content.Context.MODE_PRIVATE)
     val lpgRefundRate = monthPrefs.getInt("lpg_refund_rate", 0)
+    var showLpgSheet by remember { mutableStateOf(false) }
+    var lpgSheetTick by remember { mutableStateOf(0) }   // 저장 후 다시 계산하게 하는 신호
     val monthDriverType = monthPrefs.getString("driver_type", "personal") ?: "personal"
     val monthDayStart = monthPrefs.getInt("day_start_hour", 0)   // [v19] 영업일 시작(야간·일차 기사)
 
@@ -1070,7 +1082,31 @@ private fun CalendarView(userId: String) {
             }
             Box(modifier = Modifier.size(36.dp).clickable { val c = Calendar.getInstance(); c.set(parts[0].toInt(), parts[1].toInt() - 1, 1); c.add(Calendar.MONTH, 1); yearMonth = SimpleDateFormat("yyyy-MM", Locale.KOREA).format(c.time) }, contentAlignment = Alignment.Center) { Text("\u25B6", fontSize = 16.sp, color = accent) }
         }
+        /* [2026-11-16] 가계부 앱처럼 수입·지출·합계를 머리에 한 줄로.
+         *  대표 지시: "지출 화면 우리것도 이렇게 깔끔하게 하자."
+         *  달력을 보기 전에 이번 달이 어땠는지가 세 숫자로 끝나야 한다.
+         *  색은 가계부 관례를 따른다 — 수입 파랑, 지출 빨강, 남은 돈 흰색. */
+        Row(modifier = Modifier.fillMaxWidth().background(card).padding(vertical = 10.dp)) {
+            /* [2026-11-17] 현금은 칸을 새로 만들지 않고 수입 밑에 붙인다.
+             *  칸을 넷으로 쪼개면 한 칸 폭이 좁아져 여섯 자리가 잘린다.
+             *  그리고 현금은 수입과 나란한 항목이 아니라 **수입의 일부**다 — 밑에 붙는 게 맞다. */
+            @Composable fun Sum(label: String, value: Int, color: Color, sub: String? = null) {
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(label, fontSize = 11.sp, color = muted)
+                    Text(String.format("%,d", value), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = color)
+                    if (sub != null) Text(sub, fontSize = 10.sp, color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
+                }
+            }
+            Sum("수입", totalFare, Color(0xFF60A5FA),
+                if (totalCash > 0) "현금 ${String.format("%,d", totalCash)}" else null)
+            Sum("지출", totalDayExpense, red)
+            Sum("합계", totalFare - totalDayExpense, AppTheme.text)
+        }
         if (isLoading) { Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = accent) }; return@Column }
+        if (showLpgSheet) {
+            LpgSettlementDialog(liters = monthLpgLiters, receipt = monthLpgAmount,
+                onDismiss = { showLpgSheet = false; lpgSheetTick++ })
+        }
         Column(modifier = Modifier.fillMaxSize().verticalScroll(listScroll).padding(horizontal = 10.dp)) {
             // 월 정산 요약 카드
             Card(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), colors = CardDefaults.cardColors(containerColor = card), shape = RoundedCornerShape(12.dp)) {
@@ -1101,6 +1137,33 @@ private fun CalendarView(userId: String) {
                             Text("LPG (${String.format("%.1f", monthLpgLiters)}L)", fontSize = 12.sp, color = muted)
                             Text("-${String.format("%,d", monthLpgAmount)}원", fontSize = 13.sp, color = red)
                         }
+                        /* [2026-11-17] LPG 정산은 한 화면으로 모았다(LpgSettlement.kt).
+                         *  진입점은 설정 메뉴가 아니라 **금액을 보는 이 자리**다.
+                         *  기사 유형(도급·월급제·개인·조합)에 따라 필요한 칸만 뜬다 —
+                         *  모두에게 같은 칸을 보여주던 게 이 기능이 묻힌 이유였다. */
+                        val lpgRes = com.callradar.app.screen.LpgSettle.compute(ctx, monthLpgLiters, monthLpgAmount)
+                        Row(modifier = Modifier.fillMaxWidth().clickable { showLpgSheet = true }.padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("LPG 정산 (${lpgRes.payer.label})", fontSize = 12.sp, color = muted)
+                            Text(if (lpgRes.discount > 0 || lpgRes.refund > 0 || lpgRes.payer == LpgPayer.SALARY) "고치기  ✏️" else "눌러서 맞추기  ✏️",
+                                fontSize = 12.sp, fontWeight = FontWeight.Bold, color = accent)
+                        }
+                        if (lpgRes.payer == LpgPayer.SALARY) {
+                            Text("가스는 회사 부담 — 내 부담에 넣지 않습니다", fontSize = 11.sp, color = green)
+                        } else if (lpgRes.discount > 0 || lpgRes.refund > 0) {
+                            if (lpgRes.discount > 0) Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("회사 할인", fontSize = 11.sp, color = muted)
+                                Text("+${String.format("%,d", lpgRes.discount)}원", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = green)
+                            }
+                            if (lpgRes.refund > 0) Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(if (lpgRes.payer == LpgPayer.PERSONAL) "유가보조금" else "환급 / 보조금", fontSize = 11.sp, color = muted)
+                                Text("+${String.format("%,d", lpgRes.refund)}원", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = green)
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("LPG 실부담", fontSize = 12.sp, color = AppTheme.text, fontWeight = FontWeight.Bold)
+                                Text("-${String.format("%,d", lpgRes.net)}원", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = red)
+                            }
+                        }
                         // 부가세 환급 참고 (환급률 설정 시)
                         if (lpgRefundRate > 0) {
                             val refund = monthLpgAmount * lpgRefundRate / 100
@@ -1113,27 +1176,42 @@ private fun CalendarView(userId: String) {
                                 Text("+${String.format("%,d", refund)}원", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = green)
                             }
                         } else {
-                            Text("설정에서 LPG 환급률 입력 시 환급 예상액이 표시됩니다", fontSize = 10.sp, color = muted)
+                            Text("위 'LPG 정산'을 눌러 회사 할인·보조금을 넣으면 실부담이 계산됩니다", fontSize = 10.sp, color = muted)
                         }
                     }
                 }
             }
-            Row(modifier = Modifier.fillMaxWidth()) { listOf("일","월","화","수","목","금","토").forEachIndexed { i, d -> Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) { Text(d, fontSize = 11.sp, color = if (i == 0) Color(0xFFEF4444) else muted, fontWeight = FontWeight.Bold) } } }
+            Row(modifier = Modifier.fillMaxWidth()) { listOf("일","월","화","수","목","금","토").forEachIndexed { i, d -> Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) { Text(d, fontSize = 11.sp, color = if (i == 0) Color(0xFFEF4444) else if (i == 6) Color(0xFF60A5FA) else muted, fontWeight = FontWeight.Bold) } } }
             Spacer(Modifier.height(4.dp))
             val totalCells = firstDayOfWeek + daysInMonth; val rows = (totalCells + 6) / 7
             for (row in 0 until rows) {
                 Row(modifier = Modifier.fillMaxWidth()) {
                     for (col in 0 until 7) {
                         val cellIndex = row * 7 + col; val day = cellIndex - firstDayOfWeek + 1
-                        if (day < 1 || day > daysInMonth) { Box(modifier = Modifier.weight(1f).aspectRatio(0.72f)) }
+                        if (day < 1 || day > daysInMonth) { Box(modifier = Modifier.weight(1f).aspectRatio(0.68f)) }
                         else {
                             val dateStr = "$yearMonth-${day.toString().padStart(2, '0')}"; val dayData = dailyMap[dateStr]; val isSelected = selectedDate == dateStr; val isToday = dateStr == today
                             val hasData = dayData != null && (dayData.totalFare > 0 || dayData.expense > 0)
-                            Box(modifier = Modifier.weight(1f).aspectRatio(0.72f).padding(1.dp).background(if (isSelected) accent else if (hasData) AppTheme.surface2 else Color.Transparent, RoundedCornerShape(6.dp)).border(0.7.dp, AppTheme.surface2, RoundedCornerShape(6.dp)).clickable { selectedDate = dateStr; loadDayTrips(dateStr) }, contentAlignment = Alignment.Center) {
+                            Box(modifier = Modifier.weight(1f).aspectRatio(0.68f).padding(1.dp).background(if (isSelected) accent else if (hasData) AppTheme.surface2 else Color.Transparent, RoundedCornerShape(6.dp)).border(0.7.dp, AppTheme.surface2, RoundedCornerShape(6.dp)).clickable { selectedDate = dateStr; loadDayTrips(dateStr) }, contentAlignment = Alignment.Center) {
+                                /* [2026-11-17] 칸은 두 줄이다 — 총매출과 현금.
+                                 *  어제 세 줄(수입·지출·합계)로 했다가 두 가지가 걸렸다.
+                                 *   ① 칸이 좁아 셋째 줄이 잘렸다. 여섯 자리 금액을 세 줄 넣을 폭이 아니다.
+                                 *   ② 합계가 오해를 부른다. 매출에서 지출만 뺀 값이라
+                                 *      **도급 기사에게는 '남은 돈'이 아니다** — 사납금을 안 뺐다.
+                                 *      진짜 남은 돈은 일일정산이 센다. 같은 화면의 두 숫자가 다른 말을 하면 안 된다.
+                                 *  대표: "지출이 표기가 안 돼야 되고... 현금 매출 별도로 해야 되지 않을까?"
+                                 *  달력을 훑을 때 묻는 건 둘이다 — 사납금 채웠나(총매출), 내 손에 얼마냐(현금).
+                                 *  지출은 간헐적이고(주유한 날만) 지출 탭과 월 요약에 이미 있다.
+                                 *  두 줄로 줄인 덕에 글자를 9sp → 10.5sp 로 키웠다. 이제 안 잘린다.
+                                 *  색: 총매출 파랑 · 현금 노랑(앱 다른 곳에서 쓰는 현금 색 그대로). */
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("$day", fontSize = 10.sp, fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal, color = if (isSelected) Color.Black else if (isToday) accent else if (col == 0) Color(0xFFEF4444) else AppTheme.text)
-                                    if (dayData != null && dayData.totalFare > 0) { Text("${dayData.totalFare / 10000}만", fontSize = 12.sp, color = if (isSelected) Color.Black else green, fontWeight = FontWeight.Bold, maxLines = 1) }
-                                    if (dayData != null && dayData.expense > 0) { Text("-${dayData.expense / 10000}만", fontSize = 11.sp, color = if (isSelected) Color(0xFF7F1D1D) else red, fontWeight = FontWeight.Bold, maxLines = 1) }
+                                    Text("$day", fontSize = 10.sp, fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal, color = if (isSelected) Color.Black else if (isToday) accent else if (col == 0) Color(0xFFEF4444) else if (col == 6) Color(0xFF60A5FA) else AppTheme.text)
+                                    if (dayData != null && dayData.totalFare > 0) {
+                                        Text(String.format("%,d", dayData.totalFare), fontSize = 10.5.sp, color = if (isSelected) Color.Black else Color(0xFF60A5FA), fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
+                                    if (dayData != null && dayData.cashFare > 0) {
+                                        Text(String.format("%,d", dayData.cashFare), fontSize = 10.5.sp, color = if (isSelected) Color(0xFF78350F) else Color(0xFFFBBF24), fontWeight = FontWeight.Bold, maxLines = 1)
+                                    }
                                 }
                             }
                         }
@@ -1192,7 +1270,13 @@ private fun CalendarView(userId: String) {
                         }
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+                /* [대표 제보 2026-11-17] "28일까지만 보여. 밑에가 잘린 것 같아."
+                 *  스크롤은 되고 있었다 — 끝까지 내려도 16dp 밖에 안 남아서
+                 *  마지막 줄(29·30일)이 시스템 내비게이션 바 밑에 깔렸다.
+                 *  제스처 바가 24~48dp 를 먹는다. 기기마다 달라서 숫자로 때우지 않고
+                 *  navigationBarsPadding 으로 실제 높이만큼 비운다. */
+                Spacer(Modifier.height(24.dp))
+                Spacer(Modifier.navigationBarsPadding())
             }
         }
     }

@@ -103,9 +103,12 @@ class NaviIntentReceiver : AccessibilityService() {
     @Volatile private var cancelSkipTripId = -1
     @Volatile private var lastAliveWrite = 0L   // 생존 흔적을 마지막으로 쓴 시각(메모리 캐시)
     @Volatile private var lastTollTripId = -1  // [v57] 통행료 중복기록 방지 — 트립당 1회만
+    @Volatile private var lastPromoTripId = -1 // [2026-11-15] 호출료 중복기록 방지 — 트립당 1회만
     // 우버는 통행료를 '미터 요금만 입력' 화면에 띄우고, 그 화면은 종료 신호보다 먼저 지나간다.
     //  본 순간 여기 담아뒀다가 마감할 때 쓴다. 새 운행이 시작되면 0으로 되돌린다.
     @Volatile private var pendingToll = 0
+    /** [2026-11-15] 우버 호출료(가맹 콜). 통행료와 **별개**이고 이쪽은 수입이다. */
+    @Volatile private var pendingPromo = 0
     @Volatile private var boardedAtSent = false  // [#4 실차율] 탑승 순간 boarded_at 1회 전송했는지(근접 픽업도 실차시간 정확)
     @Volatile private var carryBoardToNextTrip = false  // [R1] 유령트립 마감 후 이어진 새 트립에 탑승상태 이어주기
     @Volatile private var forceNewTripOnNextScan = false // [R1] 새 탑승 감지 → 다음 스캔에서 유령 마감+새 트립(기존 force-end 경로 재사용, 레이스 방지)
@@ -124,12 +127,35 @@ class NaviIntentReceiver : AccessibilityService() {
     // [v100 우버 연속배차] 미터 입력창이 떠 있는 동안은 새 트립을 만들지 않는다.
     //  그 창은 2초 안에 여러 번 다시 그려져서, 마감 직후 같은 자리에 헛 트립이 생긴다.
     @Volatile private var uberMeterScreenUntil = 0L
+    /* [v3.1x5 / 2026-11-01] 우버 종료 직후 **같은 자리에서 트립이 한 번 더 생기는** 문제.
+     *  실측(영진 폰 7일): TRIP_END 뒤 2~28초 만에 새 TRIP_START 가 5회, 그중 우버 2건은
+     *  대표가 직접 지웠다(#57281 둑실동, #57957 독산동 — 둘 다 TRIP_END 0원 = 앱결제 콜).
+     *  원인: 앱결제 콜을 마치면 화면이 내비/홈으로 돌아가는데 거기에 '요금 입력하기' 버튼이
+     *  그대로 남아 있다. 그 글자 하나가 '활성 콜 화면'으로 판정돼 새 트립을 만든다.
+     *  고치는 방식: 끝난 자리·시각을 기억해 두고, **같은 자리(200m)에서 90초 안에**
+     *  '요금 입력하기'만으로 들어온 시작은 무시한다. 탑승·운행시작 같은 확실한 신호나
+     *  기사가 이동한 뒤의 시작은 그대로 통과시킨다 — 연속배차를 막지 않기 위해서다. */
+    @Volatile private var lastUberProbeAt = 0L   // [v3.2.0] UBER_SCREEN 진단 로그 쿨다운
+    @Volatile private var lastTmoneyProbeAt = 0L // [v3.2.4] TMONEY_SCREEN 진단 로그 쿨다운
+    @Volatile private var lastTypeLogAt = 0L     // [v3.2.7] UBER_TYPED 로그 쿨다운(타이핑은 글자마다 온다)
+    /** [2026-11-16] 우버 요금칸을 마지막으로 친 시각. 마감이 이 직후면 '치다 만 값'이다. */
+    /** 입력이 끝났다고 보는 간격. 이보다 빨리 마감되면 중간값으로 간주한다. */
+    @Volatile private var lastPromoProbeAt = 0L  // [2026-11-13] UBER_PROMO_PROBE 로그 쿨다운
+    /** [2026-11-14] 마지막 역지오코딩이 알려준 시(市). 운행에 실어 보낸다(거점 비교의 재료). */
+    @Volatile private var lastGeoCity: String? = null
+    @Volatile private var lastEndAt = 0L
+    @Volatile private var lastEndLat = 0.0
+    @Volatile private var lastEndLng = 0.0
     @Volatile private var isProcessingTaxiScreen = false
     @Volatile private var isSendingTrip = false
     private var clickHandledUntil = 0L
     private var originLat = 0.0
     private var originLng = 0.0
     private val TRIGGER_COOLDOWN = 1000L
+    /** 운행이 이미 열려 있을 때의 쿨다운. 그때 기다리는 건 종료 신호뿐이라 3초면 충분하다. */
+    private val TRIGGER_COOLDOWN_BUSY = 3000L
+    /** 대기 중(운행 없음) 쿨다운. 운행 시작은 전부 클릭으로 잡히므로 화면을 자주 볼 이유가 없다. */
+    private val TRIGGER_COOLDOWN_IDLE = 2000L
     private val CLICK_SUPPRESS_WINDOW = 2000L
     /** 목적지 갱신 타이머를 끊는 운행 시간 상한. 이걸 넘기면 완료 감지를 못 한 운행이다. */
     private val DEST_UPDATE_MAX_MS = 4L * 60 * 60 * 1000
@@ -238,10 +264,25 @@ class NaviIntentReceiver : AccessibilityService() {
         serviceInfo = AccessibilityServiceInfo().apply {
             eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                         AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
-                        AccessibilityEvent.TYPE_VIEW_CLICKED
+                        AccessibilityEvent.TYPE_VIEW_CLICKED or
+                        /* [v3.2.7] 타이핑 이벤트. res/xml 쪽엔 선언돼 있는데 여기서 덮어쓰며 빠져 있었다.
+                         *  카카오는 미터기 연동이라 완성된 금액이 한 번에 뜨지만, 우버는 기사가 손으로 친다.
+                         *  그래서 우버는 '마지막으로 친 값'을 잡아야 하는데, 화면 스냅샷만 보면
+                         *  마지막 프레임을 놓치는 순간 중간값이 굳거나 0원이 된다(유저#833 2,150원 사고).
+                         *  텍스트 변경 이벤트는 값이 바뀔 때마다 오므로 최종값을 확실히 받는다. */
+                        AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
             packageNames = TAXI_APPS.toTypedArray()
             feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-            notificationTimeout = 100
+            /* [2026-11-13 배터리] 100ms → 250ms.
+             *  이 값은 "시스템이 이벤트를 얼마나 자주 보내줄 것인가"다. 100ms 면 초당 10번인데
+             *  우리는 아래 쿨다운으로 초당 1번만 쓴다 — 9번은 받아서 버린다.
+             *  그런데 그 이벤트를 **만들어 보내는 비용은 대상 앱(카카오·우버) 프로세스**에서 난다.
+             *  유저 제보 "콜레이더를 쓰면 배터리가 빨리 닳는데 순위엔 카카오·우버가 뜬다"가 이 구조다.
+             *  [안전 마진] 250 → 150. 위험은 딱 하나, 우버 요금칸 **타이핑**이다.
+             *  마지막 글자를 치고 그 간격 안에 완료를 누르면 최종값 이벤트를 못 받는다.
+             *  효과의 대부분은 아래 쿨다운(트리 전체 재귀 순회)에서 나오고 이쪽은 보너스다 —
+             *  이득이 작은 쪽에서 위험을 질 이유가 없다. 150 이어도 이벤트는 1/3 준다. */
+            notificationTimeout = 150
             flags = AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS or
                     AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         }
@@ -337,6 +378,26 @@ class NaviIntentReceiver : AccessibilityService() {
         //  → 운행 중에는 트립의 플랫폼을 고정한다. 화면에 뜬 앱은 lastTaxiPlatform 에만 둔다.
         lastTaxiPlatform = PLATFORM_NAMES[pkg] ?: "카카오T"
         if (lastTripId <= 0 || tripPlatform.isEmpty()) lastPlatform = lastTaxiPlatform
+
+        /* [v3.2.7] 우버 요금 입력칸 타이핑 — 쿨다운을 거치지 않고 바로 받는다.
+         *  이 이벤트는 기사가 숫자를 칠 때만 오므로 평소엔 비용이 0이다.
+         *  값은 단조증가(1→13→130→1,300→13,000)하므로 마지막 값이 최종 요금이다.
+         *  3,000 미만은 치는 중간값이라 버린다(전국 기본요금이 3,800~4,800). */
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+            if (pkg == UBER && lastTripId > 0) {
+                val typed = (event.text?.joinToString(" ") ?: "")
+                val v = Regex("([0-9][0-9,]{2,})").find(typed.replace("₩", ""))
+                    ?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull() ?: 0
+                if (v in 3000..500000) {
+                    lastDetectedFare = v
+                    /* [2026-11-17] 여기 있던 "타이핑 직후 마감이면 치다 만 숫자" 검사는 뺐다.
+                     *  우버는 금액을 다 치고 확인을 누르면 마지막 타이핑과 마감 사이가 2~3초다.
+                     *  정상 입력이 전부 그 검사에 걸려 11/17 두 건(60,100·61,200원)이 0원이 됐다.
+                     *  치다 만 숫자는 거리로 잡는다 — finalizeCurrentTrip 의 FARE_SUSPECT_ZERO. */
+                    try { sendDebugLog("UBER_TYPED", "#$lastTripId | ${v}원 | ${typed.take(40)}") } catch (e: Exception) {}
+                }
+            }
+        }
 
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
             val clickedText = event.contentDescription?.toString()
@@ -546,11 +607,72 @@ class NaviIntentReceiver : AccessibilityService() {
                 //  종료 신호가 올 때는 이미 이 화면을 지나갔으므로, 여기서 봐두지 않으면 놓친다.
                 //  통행료 없는 운행이면 "발생하지 않았습니다"라 0이 나오고 캐시는 그대로 0이다.
                 extractToll(allText).let { tv -> if (tv > 0) pendingToll = tv }
+
+                /* [우버 최종금액] 화면에 '최종 금액'이 따로 찍히면 그게 손님이 낸 전액이다.
+                 *  미터요금과 다를 수 있다 — 통행료와 호출료가 붙기 때문이다. */
+                var uberFinal = 0
+                run {
+                    val fi = allText.indexOf("최종 금액").let { if (it >= 0) it else allText.indexOf("최종금액") }
+                    if (fi >= 0) {
+                        val tail = allText.substring(fi).take(40)
+                        uberFinal = Regex("([0-9][0-9,]{3,})").find(tail)
+                            ?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull() ?: 0
+                    }
+                    if (uberFinal > 0 || meterFare > 0) {
+                        sendDebugLog("UBER_FINAL",
+                            "#$lastTripId | 미터=$meterFare | 최종=$uberFinal | 라벨=${fi >= 0} | " + allText.take(140))
+                    }
+                }
+                /* 최종 금액 − 미터 = **통행료 + 호출료**. 우버는 둘 다 있다(대표 확인).
+                 *  그래서 "차액 = 통행료"로 단정하면 호출료콜에서 **수입을 경비로** 잘못 잡는다.
+                 *  반대로 전부 호출료로 보면 대납한 통행료가 매출이 된다. 어느 쪽이든 순수익이 틀어진다.
+                 *
+                 *  가르는 순서:
+                 *   ① '통행' 라벨이 붙은 금액이 있으면 그게 통행료다 — 라벨이 추론을 이긴다.
+                 *      남는 차액은 호출료.
+                 *   ② 라벨이 없고 차액이 3,000·5,000·10,000 이면 호출료콜이다(기사 확인: 세 가지 고정).
+                 *   ③ 그 밖이면 통행료로 본다(녹화 실측 6,400 = 경인 통행료).
+                 *  ②③ 은 추론이므로 어떻게 갈랐는지 로그로 남긴다.
+                 *
+                 *  ※ [2026-11-17] 여기에 "차액이 1만원 넘으면 1만원은 우버 예약 보너스" 규칙을
+                 *    잠깐 넣었다가 뺐다. 대표 확인 — 예약·가맹콜 보너스는 **이미 최종금액에 합쳐져**
+                 *    들어온다. 따로 뗄 게 없는데 떼면 통행료를 수입으로 뒤집는다. */
+                if (uberFinal > meterFare && meterFare > 0) {
+                    val gap = uberFinal - meterFare
+                    var how: String
+                    if (pendingToll > 0) {                       // ① 라벨 있음
+                        val rest = gap - pendingToll
+                        if (rest > 0) pendingPromo = rest
+                        how = "라벨통행료=${pendingToll}+호출료=${rest}"
+                    } else if (gap == 3000 || gap == 5000 || gap == 10000) {   // ② 호출료콜
+                        pendingPromo = gap
+                        how = "호출료=$gap"
+                    } else {                                     // ③ 통행료
+                        pendingToll = gap
+                        how = "통행료=$gap"
+                    }
+                    sendDebugLog("UBER_SPLIT", "#$lastTripId | 미터=$meterFare 최종=$uberFinal 차액=$gap | $how")
+                }
                 if (meterFare > 0) {
                     lastDetectedFare = meterFare
                     // [우버0원수정] 요금을 '본 순간' 서버 트립에 바로 기록 → 완료 감지가 어긋나도 요금 유실 안 됨.
                     //   (finalize는 fare>0일 때만 덮으므로 이 값이 0으로 지워지지 않는다.)
-                    if (lastTripId > 0 && meterFare != lastUberWrittenFare) { lastUberWrittenFare = meterFare; updateTripFare(lastTripId, meterFare) }
+                    if (lastTripId > 0 && meterFare != lastUberWrittenFare) {
+                        lastUberWrittenFare = meterFare
+                        updateTripFare(lastTripId, meterFare)
+                        /* 미터는 fare, 통행료는 toll. 합이 전표의 최종 금액이 된다.
+                         *  마감 경로(finalizeCurrentTrip)에서도 pendingToll 을 쓰지만,
+                         *  우버는 완료 감지가 어긋나는 일이 있어 **본 순간** 한 번 더 쓴다. */
+                        if (pendingToll > 0 && lastTollTripId != lastTripId) {
+                            lastTollTripId = lastTripId
+                            putTripToll(lastTripId, pendingToll)
+                        }
+                        // 호출료는 수입이라 promo 로 간다(매출 = fare + promo). 통행료와 섞지 않는다.
+                        if (pendingPromo > 0 && lastPromoTripId != lastTripId) {
+                            lastPromoTripId = lastTripId
+                            putTripPromo(lastTripId, pendingPromo)
+                        }
+                    }
                     Log.d(TAG, "💰 우버 미터요금 캐싱: ${meterFare}원")
                     sendDebugLog("FARE_CACHE", "우버 미터요금 | ${meterFare}원 | " + allText.take(100))
 
@@ -643,7 +765,18 @@ class NaviIntentReceiver : AccessibilityService() {
                     // (미터기 미연동 기사: "미터기 요금 0 / 통행 요금 0 / 요금 입력" 상태로 표시)
                     // 이때 완료로 마감하면 0원 트립이 되고, 이후 금액을 입력해도 반영되지 않는다.
                     // → 실제 요금이 잡혔을 때만 완료로 인정한다.
-                    (allText.contains("손님이 직접결제 하셨나요") && extractFare(lines, pkg) > 0)
+                    (allText.contains("손님이 직접결제 하셨나요") && extractFare(lines, pkg) > 0) ||
+                    /* [대표 제보 2026-11-16] "카카오 직접결제건 종료 안 된다 플로팅"
+                     *  위 문구는 **구버전**이다. 녹화·캡처로 확인한 현재 화면은 이렇게 뜬다:
+                     *    "현장에서 직접 결제를 진행하셨나요?" / "직접 결제 콜" / "네, 받았어요"
+                     *  띄어쓰기가 화면마다 달라서(접근성 텍스트가 노드별로 끊긴다) 공백을 지우고 본다.
+                     *  '미터기 요금 확인'은 금액이 잡혔을 때만 완료로 인정한다 — 0원 마감 방지는 위와 같은 이유다. */
+                    allText.replace(" ", "").let { ns ->
+                        ns.contains("직접결제를진행하셨나요") ||
+                        ns.contains("직접결제콜") ||
+                        ns.contains("네,받았어요") ||
+                        (ns.contains("미터기요금확인") && extractFare(lines, pkg) > 0)
+                    }
             }
 
             if (isCompletionSignal) {
@@ -782,6 +915,7 @@ class NaviIntentReceiver : AccessibilityService() {
         passengerBoarded = false; autoBoarded = false; boardedAtSent = false  // 새 운행 시작 → 탑승 플래그 리셋(공차부터)
         uberPayType = null   // [유저592] 새 운행 → 이전 콜의 결제수단 판정이 남지 않게 초기화
         pendingToll = 0      // [통행료] 앞 운행의 통행료가 다음 운행에 딸려붙지 않게 초기화
+        pendingPromo = 0     // [호출료] 같은 이유 — 앞 콜의 호출료가 다음 콜에 묻어가면 안 된다
         if (carryBoardToNextTrip) { passengerBoarded = true; autoBoarded = true; carryBoardToNextTrip = false }  // [R1] 유령 마감 후 이어진 새 트립은 이미 탑승상태 → 취소방지 유지
         if (lastPlatform == UBER) { passengerBoarded = true; autoBoarded = true }  // [v53 #124] 우버는 배차=이미 운행(픽업신호 없음) → 즉시 실차 태깅(회색 궤적/실차거리 누락 방지)
         originRestamped = false   // 새 운행 → 출발지 재설정 대기
@@ -1160,6 +1294,26 @@ class NaviIntentReceiver : AccessibilityService() {
         }.start()
     }
 
+    /* [호출료] 우버 호출료는 **손님이 더 낸 돈 = 수입**이다. 통행료(경비)와 섞으면 순수익이 틀어진다.
+     *  fare 와 따로 보낸다 — 서버 매출이 fare+promo 라서 한쪽에 합쳐 넣으면 이중 계상된다. */
+    private fun putTripPromo(tripId: Int, amount: Int) {
+        Thread {
+            try {
+                val prefs = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+                val userId = prefs.getString("user_id", null) ?: return@Thread
+                val json = JSONObject().apply {
+                    put("user_id", userId); put("promo", amount); put("promo_type", "호출료")
+                }
+                val conn = (URL("$SERVER_URL/api/trips/$tripId").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply {
+                    requestMethod = "PUT"; setRequestProperty("Content-Type", "application/json; charset=utf-8"); doOutput = true; connectTimeout = 15000; readTimeout = 20000
+                }
+                conn.outputStream.use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
+                conn.responseCode; conn.disconnect()
+                Log.d(TAG, "🛣️ 호출료 기록: #$tripId ${amount}원")
+            } catch (e: Exception) { Log.e(TAG, "호출료 기록 실패: ${e.message}") }
+        }.start()
+    }
+
     // [#4116] 마감된 트립의 요금을 서버에서 갱신(수정결제 최종금액 반영).
     private fun updateTripFare(tripId: Int, fare: Int) {
         Thread {
@@ -1301,24 +1455,41 @@ class NaviIntentReceiver : AccessibilityService() {
         //  트립 생성(ensureWorkStarted) 시점이 아니다 — 거기선 오탐·즉시취소 콜도 통과해버렸다.
         //  취소된 트립은 deleteCurrentTrip으로 빠지므로 여기 오지 않는다.
         try { com.callradar.app.WorkResume.resumeIfPaused(this, "자동기록 운행 완료") } catch (e: Exception) {}
-        val actualFare = if (fare > 0) fare else lastDetectedFare
+        var actualFare = if (fare > 0) fare else lastDetectedFare   // [거리방어] FARE_SUSPECT_ZERO 에서 비울 수 있다
         // [#4116] 마감 직후 '입력하신 요금이 맞습니까? Y'로 기사가 수정결제하면 Y로 갱신하기 위해 잠깐 기억.
         recentFinalTripId = tripId; recentFinalFare = actualFare; recentFinalAt = System.currentTimeMillis()
+        // [v3.1x5] 끝난 자리·시각 기억 — 같은 자리에서 바로 또 생기는 2중 기록을 막는 근거.
+        lastEndAt = System.currentTimeMillis()
+        lastEndLat = LocationTrackingService.currentLat
+        lastEndLng = LocationTrackingService.currentLng
         lastTripId = -1; activeTripId = -1  // [v3.1x] 정상 종료
         lastDetectedFare = 0
         stopDestUpdateTimer()
         val lat = LocationTrackingService.currentLat
         val lng = LocationTrackingService.currentLng
-        // [#679 저요금 방어] 장거리(15km+)인데 요금이 비상식(km당 500원 미만)이면 호출료만 파싱된 오기록 의심
-        //  → 저장은 그대로 하되(데이터 유지) 기사에게 확인 알림. (연남→운서 50km가 3,200원으로 기록된 실사례)
+        /* [#679 저요금 방어] 장거리(15km+)인데 요금이 비상식(km당 500원 미만)이면 오기록 의심.
+         *
+         *  ★★ [2026-11-16] 여태 **저장은 그대로 하고 알림만** 띄웠다. 그게 더 나쁘다는 게 드러났다.
+         *   실측 #71033: 32.6km 운행이 4,200원으로 저장됐다. 대표가 알림을 보고 고쳤는데
+         *   **41,200원으로 고쳤고 실제는 46,300원이었다.** 앱이 보여준 틀린 숫자가 기준점이 돼서
+         *   고치는 값까지 그 언저리로 끌어당겼다. 전표를 뽑기 전엔 아무도 못 잡는다.
+         *   원인은 대표가 짚었다 — "우버 금액 입력하다가 콜이 떠서 중간에 끊겼다."
+         *   치다 만 숫자다.
+         *
+         *   그래서 **틀린 숫자 대신 빈 칸을 남긴다.** 빈 칸은 홈에 '금액 미반영'으로 뜨고
+         *   기사가 전표나 우버 영수증을 보고 채운다. 틀린 숫자는 그 기회조차 뺏는다.
+         *   모르면 모른다고 두는 게 맞다 — 이 앱의 숫자는 사납금 정산에 쓰인다. */
         try {
             if (actualFare > 0 && originLat != 0.0 && lat != 0.0) {
                 val distKm = distanceMeters(originLat, originLng, lat, lng) / 1000.0
                 if (distKm >= 15.0 && actualFare < distKm * 500) {
+                    val wrong = actualFare
+                    sendDebugLog("FARE_SUSPECT_ZERO", "#$tripId | ${wrong}원 | ${String.format("%.1f", distKm)}km → 비움")
+                    actualFare = 0
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
                         nm.createNotificationChannel(android.app.NotificationChannel("callradar_farecheck", "요금 확인", android.app.NotificationManager.IMPORTANCE_HIGH))
-                        val txt = "${String.format("%.0f", distKm)}km 운행이 ${String.format("%,d", actualFare)}원으로 기록됐어요. 호출료만 잡혔을 수 있으니 기록에서 요금을 확인해 주세요."
+                        val txt = "${String.format("%.0f", distKm)}km 운행인데 ${String.format("%,d", wrong)}원으로 읽혔어요. 치다 만 숫자 같아 비워뒀습니다 — 기록에서 실제 요금을 넣어주세요."
                         val n = android.app.Notification.Builder(this, "callradar_farecheck")
                             .setSmallIcon(android.R.drawable.ic_dialog_alert)
                             .setContentTitle("⚠️ 요금 확인 필요")
@@ -1326,7 +1497,6 @@ class NaviIntentReceiver : AccessibilityService() {
                             .setAutoCancel(true).build()
                         nm.notify(7900, n)
                     }
-                    sendDebugLog("FARE_SUSPECT", "#$tripId | ${actualFare}원 | ${String.format("%.1f", distKm)}km")
                 }
             }
         } catch (e: Exception) {}
@@ -1379,6 +1549,15 @@ class NaviIntentReceiver : AccessibilityService() {
                 if (lastLocalTripId > 0) {
                     val destName = reverseGeocode(lat, lng) ?: ""
                     LocalTripDatabase.getInstance(this).updateDestination(lastLocalTripId, destName, lat, lng, fare)
+                }
+                /* [2026-11-15] 귀로 알림 — 결제가 끝난 지금이 기사가 다음을 정하는 순간이다.
+                 *  거점 밖에서 끝났을 때만 뜬다. 조회·표시는 HomewardAlert 가 자기 스레드에서
+                 *  하므로 이 마감 경로를 붙잡지 않는다. 결제 화면이 걷히도록 1.5초 기다린다. */
+                if (lat != 0.0 || lng != 0.0) {
+                    try {
+                        com.callradar.app.HomewardAlert.schedule(
+                            this, lat, lng, screenAddrDest.ifBlank { reverseGeocode(lat, lng) ?: "" })
+                    } catch (e: Exception) {}
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "트립 마감 실패: ${e.message}")
@@ -1447,6 +1626,15 @@ class NaviIntentReceiver : AccessibilityService() {
             conn.disconnect()
             val j = JSONObject(raw)
             if (j.optBoolean("ok", false)) {
+                /* [2026-11-14] region 에서 **시**를 주워둔다.
+                 *  여기 오는 region 은 "서울특별시 서초구 양재동" 처럼 1·2·3단계가 다 들어 있는데,
+                 *  지금까지 마지막 토큰(동)만 쓰고 나머지를 버렸다 — 시 이름이 운행마다 폰에
+                 *  왔다가 그냥 사라졌다. 그걸 운행에 실어 보내면 서버가 지오코딩 캐시를 조인하거나
+                 *  과거 기록을 되짚을 필요가 없고, 캐시에 없던 좌표의 구멍도 메워진다.
+                 *  거점과 비교하면 '시내/나가는콜/귀로'를 콜 잡는 순간 가릴 수 있다. */
+                j.optString("region", "").let { reg ->
+                    com.callradar.app.HomeBase.cityOfRegion(reg)?.let { lastGeoCity = it }
+                }
                 val short = j.optString("short", "")
                 if (short.isNotBlank()) return short
                 val dong = j.optString("dong", "")

@@ -20,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -58,7 +59,7 @@ class NameCardActivity : ComponentActivity() {
 
 private fun genQr(text: String, size: Int): Bitmap? {
     return try {
-        val hints = hashMapOf(EncodeHintType.MARGIN to 1, EncodeHintType.CHARACTER_SET to "UTF-8")
+        val hints = hashMapOf(EncodeHintType.MARGIN to 4, EncodeHintType.CHARACTER_SET to "UTF-8")
         val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, hints)
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         for (x in 0 until size) for (y in 0 until size) bmp.setPixel(x, y, if (m.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
@@ -117,22 +118,153 @@ private fun NameCardScreen(onClose: () -> Unit) {
     var whatsapp by remember { mutableStateOf(prefs.getString("card_wa", "") ?: "") }
     // [유저요청②] 명함 언어 (ko/en/zh/ja)
     var lang by remember { mutableStateOf(prefs.getString("card_lang", "ko") ?: "ko") }
+    // [명함 호출 2026-11-17] 손님 페이지가 보여줄 것들.
+    //  car 는 예전부터 '차량번호'였다(=번호판). 차종은 따로 받는다 —
+    //  손님이 길에서 기다릴 때 필요한 건 번호판과 '무슨 차가 오는지' 둘 다다.
+    var carModel by remember { mutableStateOf(prefs.getString("card_model", "") ?: "") }
+    var payMethods by remember { mutableStateOf(prefs.getString("card_pay", "카드·현금") ?: "") }
+    var cardToken by remember { mutableStateOf(prefs.getString("card_token", "") ?: "") }
+    // [대표 요청 2026-11-17] 명함에 기사 사진.
+    //  파일 저장소를 두지 않는다 — 256px 썸네일은 20KB 안팎이라 data URI 로 들고 다니는 게 싸다.
+    //  폰에도 같은 문자열을 두고(prefs), 서버에는 명함과 함께 올린다.
+    var photo by remember { mutableStateOf(prefs.getString("card_photo", "") ?: "") }
+    // 저장을 눌렀을 때만 올린다. 사진을 안 고치면 서버의 기존 사진을 건드리지 않는다.
+    var photoDirty by remember { mutableStateOf(false) }
     val L = CARD_LANGS.firstOrNull { it.code == lang } ?: CARD_LANGS[0]
     val dispName = if (name.isBlank()) "기사님" else (if (lang == "ko") "$name 기사" else "$name · ${L.driverTitle}")
     val dispSlogan = if (lang == "ko" || L.slogan.isBlank()) slogan else L.slogan
     var edit by remember { mutableStateOf(name.isBlank()) }
     var fullscreen by remember { mutableStateOf(false) }
 
+    // [명함 호출 2026-11-17] 명함을 서버에 올린다.
+    //  왜: 손님이 링크를 눌렀을 때 페이지가 기사를 보여주려면 서버가 알아야 한다.
+    //   예전엔 이름과 전화번호만 링크 쿼리에 실려 갔고, 차종·번호판·결제수단은 폰 안에만 있었다.
+    //  돌려받는 card_token 이 새 QR 주소가 된다. 전화번호를 주소에 싣지 않으려는 것 —
+    //   user_id 는 순차라서 그대로 열어주면 1번부터 훑어 기사 연락처를 긁을 수 있다.
+    fun uploadCard() {
+        val nm = name; val cm = carModel; val pl = car; val ph = phone; val sl = slogan; val pay = payMethods
+        val pic = if (photoDirty) photo else null   // null 이면 서버가 기존 사진을 그대로 둔다
+        Thread {
+            try {
+                val j = org.json.JSONObject().apply {
+                    put("name", nm); put("car", cm); put("plate", pl)
+                    put("phone", ph); put("slogan", sl); put("pay_methods", pay)
+                    if (pic != null) put("photo", pic)   // 빈 문자열이면 서버가 사진을 지운다
+                }
+                val conn = (java.net.URL("${com.callradar.app.Endpoint.base}/api/driver-card").openConnection()
+                    .apply { com.callradar.app.Auth.tok?.let { t -> if (t.isNotBlank()) setRequestProperty("Authorization", "Bearer $t") } } as java.net.HttpURLConnection)
+                    .apply { requestMethod = "POST"; setRequestProperty("Content-Type", "application/json"); doOutput = true; connectTimeout = 8000; readTimeout = 15000 }
+                conn.outputStream.use { it.write(j.toString().toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode in 200..299) {
+                    val r = org.json.JSONObject(conn.inputStream.bufferedReader().readText())
+                    val tk = r.optString("card_token", "")
+                    if (tk.isNotBlank() && tk != cardToken) {
+                        prefs.edit().putString("card_token", tk).apply()
+                        android.os.Handler(android.os.Looper.getMainLooper()).post { cardToken = tk }
+                    }
+                }
+            } catch (e: Exception) {
+                // 실패해도 명함은 폰 안에 남는다. 다음 저장 때 다시 올라간다.
+            }
+        }.start()
+    }
+
     fun save() {
         prefs.edit().putString("card_name", name).putString("card_car", car).putString("card_phone", phone)
             .putString("card_slogan", slogan).putString("card_kakao", kakao).putString("card_insta", insta).putString("card_wechat", wechat)
-            .putString("card_line", lineId).putString("card_wa", whatsapp).putString("card_lang", lang).apply()
+            .putString("card_line", lineId).putString("card_wa", whatsapp).putString("card_lang", lang)
+            .putString("card_model", carModel).putString("card_pay", payMethods)
+            .putString("card_photo", photo).apply()
+        uploadCard()
+        photoDirty = false
     }
+
     fun openUrl(u: String) { try { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }) } catch (e: Exception) {} }
+
+    /* [사진] 갤러리에서 한 장 고르면 256px 정사각으로 줄여 base64 로 들고 있는다.
+     *  원본을 그대로 쓰면 수 MB 다 — 명함에 쓰는 건 58dp 짜리 동그라미 하나다.
+     *  큰 쪽을 잘라 정사각으로 만든다(얼굴은 보통 가운데 있다). */
+    val pickPhoto = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        Thread {
+            try {
+                val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+                val longEdge = maxOf(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                while (longEdge / sample > 1024) sample *= 2
+                val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                val src = ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
+                if (src == null) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        android.widget.Toast.makeText(ctx, "사진을 불러오지 못했어요", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                    return@Thread
+                }
+                val side = minOf(src.width, src.height)
+                val cropped = Bitmap.createBitmap(src, (src.width - side) / 2, (src.height - side) / 2, side, side)
+                val small = Bitmap.createScaledBitmap(cropped, 256, 256, true)
+                val bos = java.io.ByteArrayOutputStream()
+                small.compress(Bitmap.CompressFormat.JPEG, 80, bos)
+                val b64 = android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP)
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    photo = "data:image/jpeg;base64,$b64"
+                    photoDirty = true
+                }
+            } catch (e: Throwable) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(ctx, "사진이 너무 커요 · 다른 사진으로 해주세요", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
+    }
+
+    // 폰에 들고 있는 base64 를 그려 보여주려면 한 번 디코드해야 한다.
+    val photoBmp = remember(photo) {
+        if (photo.isBlank()) null
+        else try {
+            val raw = android.util.Base64.decode(photo.substringAfter("base64,"), android.util.Base64.DEFAULT)
+            android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
+        } catch (e: Throwable) { null }
+    }
+
+    /* [대표 요청 2026-11-17] "고객한테 전화번호를 받아서 발송 확인을 누르면 내 명함과 링크가 가는 거지."
+     *  문자는 **폰의 문자 앱으로** 보낸다. 서버가 쏘지 않는다.
+     *   · 손님 번호가 서버에 안 쌓인다 — 방금 호출 좌표 수명을 줄여놨는데 번호를 쌓으면 거꾸로 간다.
+     *   · SEND_SMS 권한이 필요 없다(그 권한은 플레이 심사에서 까다롭게 보는 축이다).
+     *   · 발신번호 사전등록·중계사 계약·건당 요금도 없다. 기사 요금제로 나간다.
+     *  기사는 문자 앱에서 전송만 누르면 된다. */
+    fun sendCardSms(to: String, link: String) {
+        val num = to.filter { it.isDigit() }
+        if (num.isBlank()) return
+        val body = buildString {
+            append(if (name.isBlank()) "택시 기사" else "$name 기사")
+            if (car.isNotBlank()) append(" ($car)")
+            append("입니다.\n")
+            if (phone.isNotBlank()) append("전화 $phone\n")
+            if (link.isNotBlank()) append("\n택시가 필요하시면 여기서 부르세요:\n$link")
+        }
+        try {
+            ctx.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$num")).apply {
+                putExtra("sms_body", body)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        } catch (e: Exception) {
+            android.widget.Toast.makeText(ctx, "문자 앱을 열 수 없어요", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
 
     // [v20] QR = 무설치 예약 링크 (스캔→그 기사 예약페이지). userId 없으면 vCard 폴백.
     val myUserId = prefs.getString("user_id", "") ?: ""
-    val bookingUrl = if (myUserId.isNotBlank()) "${com.callradar.app.Endpoint.base}/book/$myUserId?name=" + java.net.URLEncoder.encode(name.ifBlank { "기사" }, "UTF-8") + (if (phone.isNotBlank()) "&tel=" + java.net.URLEncoder.encode(phone, "UTF-8") else "") else ""
+    //  토큰이 있으면 짧은 토큰 주소를 쓴다(전화번호가 주소에 안 실린다).
+    //  아직 못 받았으면 예전 형식으로 — 저장 한 번이면 토큰이 생긴다.
+    val bookingUrl = when {
+        cardToken.isNotBlank() -> "${com.callradar.app.Endpoint.base}/book/c/$cardToken"
+        myUserId.isNotBlank() -> "${com.callradar.app.Endpoint.base}/book/$myUserId?name=" + java.net.URLEncoder.encode(name.ifBlank { "기사" }, "UTF-8") + (if (phone.isNotBlank()) "&tel=" + java.net.URLEncoder.encode(phone, "UTF-8") else "")
+        else -> ""
+    }
     val vcard = buildVCard(name, phone, slogan, kakao.ifBlank { insta })
     val qrText = if (bookingUrl.isNotBlank()) bookingUrl else vcard
     val qr = remember(qrText) { genQr(qrText, 640) }
@@ -151,7 +283,11 @@ private fun NameCardScreen(onClose: () -> Unit) {
             if (car.isNotBlank()) c.drawText(car, w / 2f, 160f, p)
             p.textSize = 28f; p.color = android.graphics.Color.parseColor("#F59E0B")
             c.drawText(dispSlogan.take(28), w / 2f, 220f, p)
-            qr?.let { val qs = 460; val left = (w - qs) / 2; c.drawBitmap(Bitmap.createScaledBitmap(it, qs, qs, false), left.toFloat(), 280f, null) }
+            // [v21] 640->460 nearest 축소는 QR 모듈을 깨뜨려 스캔이 안 됐다. 그 크기로 새로 그린다.
+            run { val qs = 460; val left = (w - qs) / 2
+                val qb = genQr(qrText, qs) ?: qr
+                p.color = android.graphics.Color.WHITE; c.drawRect(left - 16f, 280f - 16f, (left + qs) + 16f, (280f + qs) + 16f, p)
+                qb?.let { c.drawBitmap(it, left.toFloat(), 280f, null) } }
             p.textSize = 26f; p.color = android.graphics.Color.parseColor("#111827")
             c.drawText(L.shareQr, w / 2f, 810f, p)
             if (phone.isNotBlank()) { p.textSize = 30f; p.isFakeBoldText = true; c.drawText("📞 $phone", w / 2f, 870f, p) }
@@ -200,9 +336,25 @@ private fun NameCardScreen(onClose: () -> Unit) {
             @Composable fun field(label: String, value: String, onV: (String) -> Unit, hint: String = "") {
                 OutlinedTextField(value = value, onValueChange = onV, label = { Text(label, color = muted) }, placeholder = { if (hint.isNotBlank()) Text(hint, color = Color(0xFF4B5563), fontSize = 12.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Color(0xFF374151), focusedTextColor = AppTheme.text, unfocusedTextColor = AppTheme.text))
             }
+            // 사진은 선택이다. 안 넣으면 명함에 성(姓) 한 글자가 들어간 배지가 나온다.
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(64.dp).background(AppTheme.surface2, RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
+                    if (photoBmp != null) Image(photoBmp.asImageBitmap(), contentDescription = "기사 사진", modifier = Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                    else Text(if (name.isBlank()) "사진" else name.take(1), color = muted, fontSize = if (name.isBlank()) 12.sp else 24.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("기사 사진 (선택)", color = AppTheme.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text("손님이 명함 링크를 열면 여기 사진이 보여요", color = muted, fontSize = 11.sp)
+                }
+                TextButton(onClick = { pickPhoto.launch("image/*") }) { Text(if (photo.isBlank()) "고르기" else "바꾸기", color = accent, fontSize = 13.sp) }
+                if (photo.isNotBlank()) TextButton(onClick = { photo = ""; photoDirty = true }) { Text("지우기", color = muted, fontSize = 13.sp) }
+            }
             field("이름/닉네임", name, { name = it })
             field("차량번호", car, { car = it }, "서울 12가 3456")
+            field("차종·색", carModel, { carModel = it }, "K5 하이브리드 흰색")
             field("전화번호", phone, { phone = it.filter { c -> c.isDigit() || c == '-' } }, "010-1234-5678")
+            field("결제수단", payMethods, { payMethods = it }, "카드·현금·카카오페이")
             field("한 줄 슬로건/명언", slogan, { slogan = it }, "안전운행 · 친절 보장")
             field("카카오채널/오픈챗 링크", kakao, { kakao = it }, "https://pf.kakao.com/...")
             field("인스타그램(링크/아이디)", insta, { insta = it }, "https://instagram.com/...")
@@ -223,13 +375,48 @@ private fun NameCardScreen(onClose: () -> Unit) {
             // 명함 미리보기 카드
             Card(Modifier.fillMaxWidth().padding(vertical = 8.dp), colors = CardDefaults.cardColors(containerColor = AppTheme.card), shape = RoundedCornerShape(16.dp)) {
                 Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (photoBmp != null) {
+                        Image(photoBmp.asImageBitmap(), contentDescription = "기사 사진",
+                            modifier = Modifier.size(84.dp).clip(RoundedCornerShape(20.dp)),
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                        Spacer(Modifier.height(10.dp))
+                    }
                     Text(dispName, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = AppTheme.text)
                     if (car.isNotBlank()) { Spacer(Modifier.height(2.dp)); Text(car, fontSize = 14.sp, color = muted) }
                     Spacer(Modifier.height(6.dp)); Text(dispSlogan, fontSize = 14.sp, color = accent, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(16.dp))
-                    qr?.let { Image(it.asImageBitmap(), contentDescription = "QR", modifier = Modifier.size(200.dp)) }
+                    qr?.let { Box(Modifier.background(Color.White, RoundedCornerShape(10.dp)).padding(10.dp)) { Image(it.asImageBitmap(), contentDescription = "QR", modifier = Modifier.size(200.dp)) } }
                     Spacer(Modifier.height(8.dp)); Text(L.qrHint, fontSize = 12.sp, color = muted, textAlign = TextAlign.Center)
                     if (phone.isNotBlank()) { Spacer(Modifier.height(4.dp)); Text("📞 $phone", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = AppTheme.text) }
+                }
+            }
+            /* [대표 요청] 손님 번호를 받아 명함 링크를 문자로.
+             *  QR 은 손님이 카메라를 켜고 맞춰야 한다 — 밤에, 비 올 때, 손이 바쁠 때 잘 안 된다.
+             *  번호만 받아 적으면 손님 폰에 링크가 남는다. 다음에 부를 때 그게 명함이다. */
+            var smsTo by remember { mutableStateOf("") }
+            Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = CardDefaults.cardColors(containerColor = AppTheme.surface2), shape = RoundedCornerShape(14.dp)) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("손님에게 문자로 보내기", color = AppTheme.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text("번호를 적고 누르면 문자 앱이 열려요. 전송만 누르면 됩니다.", color = muted, fontSize = 11.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = smsTo,
+                            onValueChange = { smsTo = it.filter { c -> c.isDigit() || c == '-' }.take(13) },
+                            placeholder = { Text("010-0000-0000", color = Color(0xFF4B5563), fontSize = 13.sp) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone),
+                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Color(0xFF374151), focusedTextColor = AppTheme.text, unfocusedTextColor = AppTheme.text)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = { sendCardSms(smsTo, bookingUrl); smsTo = "" },
+                            enabled = smsTo.filter { it.isDigit() }.length >= 10,
+                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                            shape = RoundedCornerShape(12.dp)
+                        ) { Text("보내기", color = Color.Black, fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+                    }
                 }
             }
             // SNS 원탭 버튼 (있는 것만) — [유저요청④] 라인·와츠앱 포함

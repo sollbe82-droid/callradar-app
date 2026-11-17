@@ -110,25 +110,72 @@ class LocationTrackingService : Service() {
         }
     }
 
-    private fun startLocationTracking() {
-        if (isTracking) return
-       val request = LocationRequest.Builder(
-            Priority.PRIORITY_HIGH_ACCURACY, 10000L
+    /* [2026-11-13 배터리] GPS 간격을 **움직임에 맞춘다.**
+     *  지금까지는 정차 중에도 10초마다 고정확도 위치를 받았다. 서 있는 차의 좌표를
+     *  10초마다 다시 재는 건 같은 점을 반복해 찍는 일이고, 고정확도 측위가
+     *  배터리에서 제일 비싼 동작이다. 교대·식사·대기 시간이 운행일의 상당 부분이다.
+     *
+     *  정차 중에는 30초로 늦춘다. 잃는 것:
+     *   · 궤적 — 손실 없다. 정차 중 점은 전부 같은 자리에 겹친다.
+     *   · 움직임 시작 감지 — 최대 30초 늦는다. 길빵 판정은 '5분 이상 정차' 기준이라
+     *     30초 지연은 결론을 바꾸지 않는다(IDLE_THRESHOLD_MS = 5분).
+     *   · 운행 시작 — 영향 없다. 트립은 접근성 이벤트(클릭)로 열리고 GPS로 열지 않는다.
+     *  움직이기 시작하면 즉시 10초로 되돌린다. */
+    private val GPS_INTERVAL_MOVING = 10_000L
+    private val GPS_INTERVAL_IDLE = 30_000L
+    @Volatile private var gpsIntervalNow = 0L
+
+    private fun requestGps(intervalMs: Long) {
+        val request = LocationRequest.Builder(
+            Priority.PRIORITY_HIGH_ACCURACY, intervalMs
         ).apply {
             setGranularity(Granularity.GRANULARITY_FINE)
-            setMaxUpdateDelayMillis(15000L)
+            setMaxUpdateDelayMillis(intervalMs + 5_000L)
         }.build()
-
         try {
             fusedLocationClient.requestLocationUpdates(
                 request, locationCallback, Looper.getMainLooper()
             )
+            gpsIntervalNow = intervalMs
             isTracking = true
-            Log.d(TAG, "✅ GPS 추적 시작")
+            Log.d(TAG, "✅ GPS 추적 ${intervalMs / 1000}초 간격")
         } catch (e: SecurityException) {
             Log.e(TAG, "위치 권한 없음: ${e.message}")
         }
     }
+
+    private fun startLocationTracking() {
+        if (isTracking) return
+        requestGps(GPS_INTERVAL_MOVING)
+    }
+
+    /** 속도에 따라 간격을 바꾼다. 같은 간격이면 아무것도 하지 않는다(재요청 비용 방지).
+     *
+     *  [2026-11-15 거리 오류 수정] 처음엔 "연속 2회 정차"면 30초로 내렸다. 그게 틀렸다.
+     *   ? 2회면 약 20초다. **신호 대기마다** 30초 모드로 떨어졌다.
+     *   ? 30초 모드에서는 30초에 한 점만 찍힌다. 출발해서 다시 10초로 돌아오기까지
+     *     그 30초 동안 달린 거리가 **직선 하나**로 기록된다. 시내 주행이면 한 번에
+     *     200~400m, 고속도로 진입이면 1km 가까이 깎인다.
+     *   ? 하루 신호 대기가 수십 번이니 그만큼 누적된다. 2026-11-15 실측 서울→화성
+     *     구간이 실제보다 약 10% 짧게 찍혔다.
+     *  고친 방식: **5분 이상 연속 정차**일 때만 30초로 내린다(IDLE_THRESHOLD_MS와 같은 기준).
+     *   ? 5분 서 있는 동안은 어차피 제자리라 잃을 거리가 없다. 절전 효과는 긴 대기에
+     *     몰려 있으므로 거의 그대로 가져간다.
+     *   ? 움직이면 그 즉시 10초로 되돌린다.
+     *  궤적 거리는 운행 기록의 근거다. 배터리보다 우선한다. */
+    private fun adjustGpsInterval(speedKmh: Float) {
+        if (!isTracking) return
+        val now = System.currentTimeMillis()
+        if (speedKmh > IDLE_SPEED_KMH) {
+            gpsIdleSince = 0L
+            if (gpsIntervalNow != GPS_INTERVAL_MOVING) requestGps(GPS_INTERVAL_MOVING)
+            return
+        }
+        if (gpsIdleSince == 0L) gpsIdleSince = now
+        if (now - gpsIdleSince < IDLE_THRESHOLD_MS) return      // 신호 대기 수준은 건드리지 않는다
+        if (gpsIntervalNow != GPS_INTERVAL_IDLE) requestGps(GPS_INTERVAL_IDLE)
+    }
+    @Volatile private var gpsIdleSince = 0L
 
     private fun updateLocation(location: Location) {
         currentLat = location.latitude
@@ -145,6 +192,7 @@ class LocationTrackingService : Service() {
         }
         Log.d(TAG, "📍 위치: $currentLat, $currentLng | 속도: ${currentSpeed.toInt()}km/h | $status")
 
+        adjustGpsInterval(currentSpeed)
          }
 
     private fun detectUnloggedTrip(location: Location) {
