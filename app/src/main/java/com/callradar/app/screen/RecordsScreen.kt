@@ -433,7 +433,23 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
     if (showDeleteConfirm && deletingTrip != null) {
         AlertDialog(onDismissRequest = { showDeleteConfirm = false },
             title = { Text("삭제", color = AppTheme.text, fontWeight = FontWeight.Bold) },
-            text = { Text("이 운행 기록을 삭제합니다.", color = Color(0xFF9CA3AF), fontSize = 14.sp) },
+            /* ★★ [2026-11-19] 여태 "이 운행 기록을" 이라고만 했다. 어느 건인지 안 보여줬다.
+             *  목록이 길면 휴지통을 누른 줄과 다이얼로그가 가리키는 줄이 같은지 확인할 방법이 없다.
+             *  실제로 유령 2건을 지우다 **아래 건이 먼저 지워졌다**. 둘 다 지울 거라 넘어갔지만,
+             *  한 건만 지우려던 거였으면 매출이 사라진다. 무엇을 지우는지 적는다. */
+            text = { Column {
+                Text("${deletingTrip!!.origin} → ${deletingTrip!!.destination}", color = AppTheme.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text("${deletingTrip!!.platform} · ${deletingTrip!!.date} · ${deletingTrip!!.time}" +
+                     (if (deletingTrip!!.endTime.isNotBlank()) "~${deletingTrip!!.endTime}" else ""),
+                     color = Color(0xFF9CA3AF), fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                Text(if (deletingTrip!!.fare > 0) String.format("%,d원", deletingTrip!!.fare) else "금액 미입력",
+                     color = if (deletingTrip!!.fare > 0) Color(0xFF10B981) else Color(0xFF9CA3AF),
+                     fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Text("이 운행 기록을 삭제합니다. 되돌릴 수 없습니다.", color = Color(0xFF9CA3AF), fontSize = 13.sp)
+            } },
             confirmButton = { Button(onClick = { val trip = deletingTrip!!; scope.launch { try { withContext(Dispatchers.IO) { val json = JSONObject().apply { put("user_id", userId) }; val conn = (URL("$SERVER_URL/api/trips/${trip.id}").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply { requestMethod = "DELETE"; setRequestProperty("Content-Type", "application/json"); doOutput = true; connectTimeout = 8000; readTimeout = 15000 }; conn.outputStream.write(json.toString().toByteArray()); conn.responseCode in 200..299 }.let { ok -> if (ok) { // [삭제정합] 삭제한 운행 시간대의 로컬 궤적을 공차로 되돌림(실차율·실차시간 요약 잔존 방지)
                 if (trip.startMs > 0L) { val endW = if (trip.endMs > trip.startMs) trip.endMs else trip.startMs + 40 * 60_000L; try { com.callradar.app.LocalTrackDatabase.getInstance(ctx).markVacant(trip.startMs - 60_000L, endW + 60_000L) } catch (e: Exception) {} }
                 loadData(false) } else android.widget.Toast.makeText(ctx, "삭제 실패 · 다시 시도해 주세요", android.widget.Toast.LENGTH_SHORT).show() } } catch (e: Exception) { android.widget.Toast.makeText(ctx, "삭제 실패 · 다시 시도해 주세요", android.widget.Toast.LENGTH_SHORT).show() } }; showDeleteConfirm = false }, colors = ButtonDefaults.buttonColors(containerColor = red)) { Text("삭제", color = AppTheme.text) } },
