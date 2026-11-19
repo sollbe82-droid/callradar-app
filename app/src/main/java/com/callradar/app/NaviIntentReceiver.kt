@@ -606,7 +606,15 @@ class NaviIntentReceiver : AccessibilityService() {
                 // [통행료] 우버는 통행료를 '요금 입력' 화면에 띄운다(종료 화면이 아니다).
                 //  종료 신호가 올 때는 이미 이 화면을 지나갔으므로, 여기서 봐두지 않으면 놓친다.
                 //  통행료 없는 운행이면 "발생하지 않았습니다"라 0이 나오고 캐시는 그대로 0이다.
-                extractToll(allText).let { tv -> if (tv > 0) pendingToll = tv }
+                /* [진단] 통행 문구가 떠 있는데 금액을 못 집으면 남긴다.
+                 *  우버가 통행료 표기를 바꾸면 조용히 0이 되고, 그러면 차액이 전부
+                 *  통행료로 몰려 수입이 경비로 뒤집힌다. 바뀐 순간을 알아야 한다. */
+                extractToll(allText).let { tv ->
+                    if (tv > 0) pendingToll = tv
+                    else if (allText.contains("통행") && !TOLL_NONE.containsMatchIn(allText)) {
+                        sendDebugLog("TOLL_MISS", "#$lastTripId | 통행 문구 있는데 0원 | " + allText.take(120))
+                    }
+                }
 
                 /* [우버 최종금액] 화면에 '최종 금액'이 따로 찍히면 그게 손님이 낸 전액이다.
                  *  미터요금과 다를 수 있다 — 통행료와 호출료가 붙기 때문이다. */
@@ -652,6 +660,11 @@ class NaviIntentReceiver : AccessibilityService() {
                         how = "통행료=$gap"
                     }
                     sendDebugLog("UBER_SPLIT", "#$lastTripId | 미터=$meterFare 최종=$uberFinal 차액=$gap | $how")
+                }
+                /* [진단] 우버 미터 입력화면인데 금액이 0. 화면 문구가 바뀌면 여기부터 조용해진다.
+                 *  11/17 의 0원 두 건도 이 계열이었다 — 로그가 있어서 원인을 하루 만에 잡았다. */
+                if (meterFare == 0) {
+                    sendDebugLog("FARE_MISS", "우버 미터화면인데 0원 | " + allText.take(140))
                 }
                 if (meterFare > 0) {
                     lastDetectedFare = meterFare
@@ -779,6 +792,14 @@ class NaviIntentReceiver : AccessibilityService() {
                     }
             }
 
+            /* [진단] 카카오 직접결제 화면이 떴는데 요금이 0이면 남긴다.
+             *  이 화면은 기사가 미터기 금액을 넣기 전에도 뜬다 — 그때 마감하면 0원 트립이 된다.
+             *  완료로 인정하지 않는 건 위에서 막지만, 얼마나 자주 그러는지는 봐야 한다. */
+            if (lastTripId > 0 && pkg != UBER &&
+                allText.replace(" ", "").let { it.contains("직접결제") || it.contains("미터기요금") } &&
+                extractFare(lines, pkg) <= 0) {
+                sendDebugLog("DIRECT_NOFARE", "#$lastTripId | ${lastTaxiPlatform} | " + allText.take(120))
+            }
             if (isCompletionSignal) {
                 if (lastTripId > 0) {
                     val fare = extractFare(lines, pkg)
@@ -1500,6 +1521,41 @@ class NaviIntentReceiver : AccessibilityService() {
                 }
             }
         } catch (e: Exception) {}
+        /* ★★ [2026-11-19 전표 대조] 한국 택시 요금은 **100원 단위**다. 미터기도, 통행료도, 우버 호출료도.
+         *  실측 #73246: 15,288원으로 저장됐는데 전표는 15,300원이었다. 12원 차이.
+         *  100으로 안 떨어지는 숫자는 요금이 아니다 — 화면의 다른 값을 금액으로 읽었거나 읽다 만 것이다.
+         *  가까운 100원으로 맞춘다(최대 50원 이동). 얼마나 어긋났는지는 로그로 남긴다. */
+        try {
+            if (actualFare > 0 && actualFare % 100 != 0) {
+                val fixed = ((actualFare + 50) / 100) * 100
+                sendDebugLog("FARE_NOT_100", "#$tripId | ${actualFare}원 → ${fixed}원")
+                actualFare = fixed
+            }
+        } catch (e: Exception) {}
+
+        /* ★★ [2026-11-19] 공항 운행인데 통행료가 0이면 빠진 것이다.
+         *  실측 #73131(11/19) 59,000원 저장 / 전표 62,200원, #71xxx(11/17)도 같은 3,200원 차이.
+         *  우버는 통행료를 '미터 요금만 입력' 화면에만 띄우고 그 화면을 놓치면 조용히 0이 된다.
+         *  공항은 통행료가 거의 항상 붙으니, 0이면 기사에게 물어보는 게 맞다. */
+        try {
+            val toAirport = (lat in 37.42..37.50 && lng in 126.42..126.50) ||   // 인천공항 T1·T2
+                            (lat in 37.54..37.58 && lng in 126.78..126.82)      // 김포공항
+            if (toAirport && pendingToll <= 0 && actualFare > 0) {
+                sendDebugLog("TOLL_MISS_AIRPORT", "#$tripId | ${actualFare}원 | 공항행인데 통행료 0")
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                    nm.createNotificationChannel(android.app.NotificationChannel("callradar_farecheck", "요금 확인", android.app.NotificationManager.IMPORTANCE_HIGH))
+                    val txt = "공항 운행인데 통행료가 0원으로 잡혔어요. 영수증을 보고 기록에서 통행료를 넣어주세요."
+                    val n = android.app.Notification.Builder(this, "callradar_farecheck")
+                        .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                        .setContentTitle("⚠️ 통행료 확인")
+                        .setContentText(txt).setStyle(android.app.Notification.BigTextStyle().bigText(txt))
+                        .setAutoCancel(true).build()
+                    nm.notify(7901, n)
+                }
+            }
+        } catch (e: Exception) {}
+
         val destScr = screenAddrDest   // [v50] 운행 중 마지막으로 긁은 목적지 주소
         Thread {
             try {
@@ -1831,6 +1887,38 @@ class NaviIntentReceiver : AccessibilityService() {
                 // 흔적은 있는데 끊김 콜백이 없었다 = 프로세스 사망. 5분 주기 흔적이라 실제 공백은 이보다 짧을 수 있다.
                 seenAt > 0L && now - seenAt > 60_000L ->
                     sendDebugLog("ACC_KILL", "프로세스 사망 | 마지막 흔적 ${(now - seenAt) / 60000L}분 전 | 근무중=$working")
+            }
+            /* [2026-11-17] 공백이 길면 **기사에게 알린다.** 여태 로그만 남기고 조용했다.
+             *  실측(내 계정 7일): 11/16 06시에 397분(6시간 37분) 공백, 그것도 근무 중이었다.
+             *  그 시간 동안 콜 감지가 통째로 멈췄는데 화면은 아무 말이 없었다 —
+             *  기사는 그날 매출이 왜 비는지 알 길이 없다.
+             *  배터리 최적화는 이미 제외돼 있었고(대기버킷 5=면제) 그래도 죽었다.
+             *  삼성 One UI 의 '잠자는 앱'이나 메모리 부족이 남은 용의자다.
+             *  원인을 못 막더라도 **비었다는 사실은 알려야** 기사가 그 구간을 손으로 채운다. */
+            val gapMin = when {
+                offAt > 0L -> (now - offAt) / 60000L
+                seenAt > 0L -> (now - seenAt) / 60000L
+                else -> 0L
+            }
+            if (gapMin >= 30L && seenAt > 0L) {
+                try {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                        nm.createNotificationChannel(android.app.NotificationChannel(
+                            "callradar_outage", "자동기록 끊김", android.app.NotificationManager.IMPORTANCE_HIGH))
+                        val h = gapMin / 60L; val m = gapMin % 60L
+                        val span = if (h > 0) "${h}시간 ${m}분" else "${m}분"
+                        val txt = "자동기록이 ${span} 꺼져 있었어요" +
+                            (if (working) " (근무 중이었습니다)" else "") +
+                            ".\n그동안 잡힌 콜이 없습니다 — 기록에서 그 시간대를 확인해 주세요."
+                        val n = android.app.Notification.Builder(this, "callradar_outage")
+                            .setSmallIcon(android.R.drawable.stat_notify_error)
+                            .setContentTitle("\u26A0\uFE0F 자동기록이 끊겼었어요")
+                            .setContentText(txt).setStyle(android.app.Notification.BigTextStyle().bigText(txt))
+                            .setAutoCancel(true).build()
+                        nm.notify(7960, n)
+                    }
+                } catch (e: Exception) {}
             }
             p.edit().remove("acc_off_at").putLong("acc_seen_at", now).apply()
         } catch (e: Exception) {}
