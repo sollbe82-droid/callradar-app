@@ -413,6 +413,17 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                 todayTrips = todayJson.optInt("tripCount", 0)
                 todayFare = todayJson.optInt("todayFare", 0)
                 todayActiveHours = todayJson.optInt("activeHours", 0)
+                /* [2026-11-17] 간편홈이 쓰는 캐시를 여기서도 갱신한다.
+                 *  간편홈은 열자마자 0원이 깜빡이지 않게 마지막 값을 먼저 보여주는데,
+                 *  그 캐시를 간편홈만 쓰고 있었다. 기본홈에서 금액이 바뀌어도 캐시는 그대로라
+                 *  간편홈으로 넘어가면 묵은 값이 먼저 떴다 — 같은 앱이 숫자를 다르게 말했다. */
+                try {
+                    prefs.edit()
+                        .putInt("cache_today_fare", todayFare)
+                        .putInt("cache_today_nofare", todayJson.optInt("noFareCount", 0))
+                        .putLong("cache_today_day", com.callradar.app.BusinessDay.key(context))
+                        .apply()
+                } catch (e: Exception) {}
                 // [2026-08-29] 실측 하루 연료비. 0 이면 아직 만들 수 없다는 뜻이라 덮어쓰지 않는다
                 //  (서버가 잠깐 못 주는 것과 '기록이 없다'를 구분할 수 없어서, 있을 때만 갱신한다).
                 todayJson.optInt("fuelDaily", 0).let { fd ->
@@ -638,17 +649,30 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                 Column(modifier = Modifier.padding(20.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column {
-                            Text("오늘 매출", fontSize = 12.sp, color = muted)
-                            Text(if (todayFare > 0) "${String.format("%,d", todayFare)}원" else "0원", fontSize = 32.sp, fontWeight = FontWeight.Bold, color = if (todayFare > 0) green else muted)
-                            // [4-A] 개인택시(personal)는 사납금이 없음 → 사납 미적용. 순수익=매출−가스. 법인만 사납 반영.
+                            /* [2026-11-18] 주인공 숫자를 **내 몫**으로 올린다.
+                             *  도급 기사에게 그날의 답은 매출이 아니라 사납금 떼고 남는 돈이다.
+                             *  여태 큰 글씨는 매출이었고 순수익은 그 밑 11sp 한 줄이었다 —
+                             *  정작 궁금한 숫자가 제일 작았다.
+                             *  단, 사납금·가스비가 설정되지 않은 기사에게는 순수익이 매출과 같아
+                             *  올려봐야 같은 숫자가 두 번 보일 뿐이다. 그때는 지금처럼 매출을 크게 둔다. */
                             val effDailySanap = if (isCorporate) dailySanap else 0
-                            if (effDailySanap > 0 || lpgDailyCost > 0) {
+                            val hasNetBasis = effDailySanap > 0 || lpgDailyCost > 0
+                            if (hasNetBasis) {
                                 val sanapDaysQuota = (workDaysSetting - prefs.getInt("annual_leave", 0)).coerceAtLeast(0)
                                 val owedSanap = effDailySanap * sanapDaysQuota
                                 val sanapMet = isCorporate && effDailySanap > 0 && sanapDaysQuota > 0 && owedSanap > 0 &&
                                     (monthWorkedDays > sanapDaysQuota || (profile?.monthFare ?: 0) >= owedSanap)
                                 val todayNet = calcNetIncome(todayFare, 1, if (sanapMet) 0 else effDailySanap)
-                                Text("순수익 ${String.format("%,d", todayNet)}원" + (if (sanapMet) " (사납금 완납)" else ""), fontSize = 11.sp, color = if (todayNet > 0) accent else red)
+                                Text("오늘 내 몫", fontSize = 12.sp, color = muted)
+                                Text("${String.format("%,d", todayNet)}원", fontSize = 32.sp, fontWeight = FontWeight.Bold,
+                                    color = if (todayNet > 0) green else muted)
+                                // 매출은 근거로 한 줄 — 색은 '들어온 돈' 파랑으로 통일(달력·기록과 같은 규칙).
+                                Text((if (sanapMet) "사납금 완납 · " else "") + "매출 ${String.format("%,d", todayFare)}원",
+                                    fontSize = 11.sp, color = Color(0xFF60A5FA), modifier = Modifier.padding(top = 2.dp))
+                            } else {
+                                Text("오늘 매출", fontSize = 12.sp, color = muted)
+                                Text(if (todayFare > 0) "${String.format("%,d", todayFare)}원" else "0원",
+                                    fontSize = 32.sp, fontWeight = FontWeight.Bold, color = if (todayFare > 0) green else muted)
                             }
                         }
                         Column(horizontalAlignment = Alignment.End) {
@@ -917,6 +941,11 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                                 prefs.edit().putLong("work_start", rws).putLong("work_paused_total", rpt).putLong("work_pause_start", rps).apply()
                                 // [km폭주 수정③] pull은 미터 자동시작 안 함(유휴 보조폰 유령거리 차단). 로컬 출근한 폰만 미터.
                                 //  원격 퇴근(rws==0) 시 미터 중지 + 이 폰의 거리 리셋(다른 폰에서 퇴근해도 유령거리 안 남게).
+                                /* [서브폰 궤적 2026-11-18] 원격 출근이 넘어오면 **서비스를 켠다.**
+                                 *  예전엔 "pull 은 미터 자동시작 안 함"이라 서브폰에 궤적이 아예 안 쌓였다.
+                                 *  이제 거리는 meter_local 로 막고(WorkSessionService) 궤적만 기록하므로
+                                 *  켜도 이중 누적이 나지 않는다. 미터 주인은 출근을 누른 폰 그대로다. */
+                                if (rws > 0L && pauseStart == 0L) startMeter()
                                 if (rws == 0L) { stopMeter(); prefs.edit().putBoolean("meter_local", false).putFloat("work_distance_m", 0f).apply(); workDist = 0f }
                                 if (rws > 0L) com.callradar.app.WorkAutoEnd.schedule(context, rws, maxHours) else com.callradar.app.WorkAutoEnd.cancel(context)
                             }
@@ -1145,6 +1174,31 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                     // km당 매출도 같은 이유. 분모가 '이동 거리·탭 초기화' 버튼으로 언제든 0이 되므로
                     //  0.3km 하한은 사실상 없는 것과 같았다(리셋 직후 310m 이동 시 645,161원/km).
                     val perKm = if (metricBad != null) -2 else (metricSnap.perKm ?: -1)
+                    /* [2026-11-18] 근무가 비정상적으로 길면 **먼저 말한다.**
+                     *  실측: 11/17 에 19시간 01분이 떠 있었다. 어제 퇴근을 놓쳐서 전날 세션에
+                     *  오늘 운행이 얹힌 것인데, 화면은 그 숫자를 그냥 보여줬다.
+                     *  한 사람이 19시간 연속 운전할 수는 없다 — 앱이 알면서 가만있을 이유가 없다.
+                     *  서버는 20시간 넘는 세션을 이미 영업일 계산에서 빼고 있었다. 화면만 조용했다.
+                     *  16시간으로 잡은 건 택시 하루 최장이 대개 12~15시간이라,
+                     *  그보다 길면 "길다"가 아니라 "뭔가 잘못됐다" 쪽이기 때문이다. */
+                    if (active && !paused && workStart > 0L) {
+                        val shiftHours = (System.currentTimeMillis() - workStart) / 3600000.0
+                        if (shiftHours >= 16.0) {
+                            Card(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF241A0E)),
+                                shape = RoundedCornerShape(14.dp)) {
+                                Column(Modifier.padding(14.dp)) {
+                                    Text("\u26A0\uFE0F 퇴근을 놓치신 것 같아요", fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold, color = accent)
+                                    Text(SimpleDateFormat("M월 d일 HH:mm", Locale.KOREA).format(Date(workStart)) +
+                                         "부터 ${shiftHours.toInt()}시간째 근무 중입니다.\n" +
+                                         "퇴근을 누르면 이 시간이 그대로 기록돼요 — 맞지 않으면 지금 마감해 주세요.",
+                                        fontSize = 11.5.sp, color = Color(0xFFD9C3A4), lineHeight = 17.sp,
+                                        modifier = Modifier.padding(top = 3.dp))
+                                }
+                            }
+                        }
+                    }
                     Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = card), shape = RoundedCornerShape(16.dp)) {
                         Column(modifier = Modifier.padding(18.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -1155,12 +1209,13 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                                 if (active) Column(horizontalAlignment = Alignment.End) {
                                     Text("시간당 매출", fontSize = 11.sp, color = muted)
                                     // 1시간 미만이면 숫자 대신 언제 나오는지를 준다.
+                                    // [2026-11-18] "확인 필요"는 고장으로 읽힌다 — 없다는 표시와 이유를 나눈다.
                                     Text(if (perHour >= 0) "${String.format("%,d", perHour)}원"
-                                         else if (perHour == -2) "확인 필요" else "1시간 후",
+                                         else if (perHour == -2) "—" else "1시간 후",
                                         fontSize = if (perHour >= 0) 20.sp else 15.sp,
                                         fontWeight = FontWeight.Bold, color = if (perHour >= 0) accent else muted)
                                     // 왜 숫자가 없는지를 밝힌다("—"나 "집계 중"은 고장으로 의심받는다 · 정관)
-                                    if (perHour == -2) Text("근무 구간이 어긋나 잠시 숨겼어요",
+                                    if (perHour == -2) Text("근무 시간과 매출 구간이 어긋나요 — 마감하면 계산돼요",
                                         fontSize = 10.sp, color = muted)
                                     /* ★ [2026-09-06 유저 108] "영업 시작하고 멈춤 누르지도 않았는데 시간당 매출이 맞지 않습니다.
                                      *   단순히 화면에 보이는 근무중 시간을 현재 매출로 계산하면 파악하기 쉬울 것 같습니다."

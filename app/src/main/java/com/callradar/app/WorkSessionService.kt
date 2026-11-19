@@ -155,12 +155,30 @@ class WorkSessionService : Service() {
                 val offDuty = p0.getLong("work_start", 0L) <= 0L
                 val isPaused = p0.getLong("work_pause_start", 0L) > 0L
                 val notOwner = !p0.getBoolean("meter_local", false)
-                // notOwner 는 세기만 하고 막지 않는다 — 아래 주석 참조.
+                /* [서브폰 궤적 2026-11-18] notOwner 는 이제 **거리만** 막는다(궤적은 계속 쌓인다).
+                 *
+                 *  대표: "서브도 같이 출근이 되야지."
+                 *  투폰 세션 동기화는 예전부터 있었지만, pull 로 출근이 넘어와도 미터 서비스를
+                 *  안 켰다 — 두 폰이 거리를 이중으로 쌓는 걸 막으려고. 그런데 **궤적을 기록하는 게
+                 *  바로 그 서비스**라서 서브폰은 출근 상태만 받고 궤적이 통째로 비었다.
+                 *
+                 *  그래서 서비스는 켜되, 미터 주인이 아닌 폰은 거리 누적만 건너뛴다.
+                 *  거리와 궤적은 원래 다른 블록이라 이렇게 가를 수 있다.
+                 *    · 출근을 누른 폰   : meter_local=true  → 거리 O, 궤적 O
+                 *    · pull 로 받은 폰  : meter_local=false → 거리 X, 궤적 O
+                 *
+                 *  ★ 2026-10-05 에 이 게이트를 켰다가 되돌린 적이 있다. 자동출근 경로 둘이
+                 *    meter_local 을 안 넣어서 정상 거리가 통째로 막혔기 때문이다(실측 8.07m).
+                 *    그 둘은 이후 meter_local=true 를 넣도록 고쳐졌고, 출근 버튼 경로도 넣는다.
+                 *    그래도 못 찾은 경로가 있을 수 있어 **막은 횟수를 계속 센다** —
+                 *    dist_blocked_notowner 가 크게 늘면 그 경로를 찾아야 한다는 신호다. */
                 if (notOwner) {
                     p0.edit()
                         .putInt("dist_blocked_notowner", p0.getInt("dist_blocked_notowner", 0) + 1)
                         .putFloat("dist_blocked_m_notowner", p0.getFloat("dist_blocked_m_notowner", 0f) + d)
                         .putLong("dist_blocked_last", nowMs).apply()
+                    lastLat = lat; lastLng = lng; lastLocTs = nowMs
+                    // return 하지 않는다 — 아래 궤적 기록은 이 폰에서도 계속되어야 한다.
                 }
                 if (offDuty || isPaused) {
                     /* 진짜 방어선은 이 둘이다 — 「퇴근 후」와 「일시정지」(지시서 8장: 비근무 상태 거리 증가 금지).
@@ -179,6 +197,7 @@ class WorkSessionService : Service() {
                     lastLat = lat; lastLng = lng; lastLocTs = nowMs
                     return
                 }
+                if (!notOwner) {
                 val cur = prefs().getFloat("work_distance_m", 0f)
                 // [이상 탐지] 근무 중인데 한 구간이 비현실적으로 크면 센다. 값은 건드리지 않는다.
                 if (d > 2000f) {
@@ -190,6 +209,7 @@ class WorkSessionService : Service() {
                 // [v32] 알림 실시간 갱신 — 예전엔 시작 때 0.0km로 만든 알림을 안 바꿔서 계속 0.0으로 멈춰 있었음
                 val km = nv / 1000f
                 if (km - lastNotiKm >= 0.1f) { lastNotiKm = km; updateNoti(km) }
+                }
             }
         }
         // [v41 수정] 궤적 브레드크럼 — 20초→4초로 단축. 20초는 점이 너무 성겨 실차/공차 거리가 안 맞고

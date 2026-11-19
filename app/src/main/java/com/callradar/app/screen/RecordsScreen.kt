@@ -605,10 +605,16 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                     }
                     OutlinedTextField(value = expenseAmount, onValueChange = { expenseAmount = it.filter { c -> c.isDigit() } }, label = { Text("금액 (원)", color = muted) }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next), keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }), singleLine = true, colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Color(0xFF374151), focusedTextColor = AppTheme.text, unfocusedTextColor = AppTheme.text))
 
-                    // 리터·단가로 나온 금액이 지금 적힌 금액과 다르면 "넣기" 를 띄운다. 같으면 조용하다.
+                    /* [대표 요청] "가스 리터만 넣으면 자동 계산."
+                     *  금액 칸이 **비어 있으면** 리터×단가를 바로 채운다 — 그땐 덮어쓸 영수증 값이 없다.
+                     *  이미 적힌 금액이 있으면 자동으로 바꾸지 않고 "넣기" 버튼으로만 바꾼다.
+                     *  영수증에 찍힌 값이 말없이 사라지면 전표 대조가 불가능해지기 때문이다. */
                     val eQty = expenseLiters.toDoubleOrNull() ?: 0.0
                     val ePrice = lpgPrice.toDoubleOrNull() ?: 0.0
                     val eCalc = if (eQty > 0.0 && ePrice > 0.0) Math.round(eQty * ePrice) else 0L
+                    LaunchedEffect(eCalc) {
+                        if (eCalc > 0L && expenseAmount.isBlank()) expenseAmount = eCalc.toString()
+                    }
                     if (eCalc > 0L && eCalc.toString() != expenseAmount) {
                         OutlinedButton(
                             onClick = { expenseAmount = eCalc.toString() },
@@ -642,6 +648,17 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
 
                     // [대표 지시] "저 보여지는 걸 클릭하면 넣을 수 있게."
                     //  빈 칸에 들어갈 계산값을 보여주고, 누르면 그 칸에 들어간다. 적은 값은 안 건드린다.
+                    /* [대표 요청 2026-11-17] 추가 화면도 같다 — 리터만 넣으면 금액이 바로 나온다.
+                     *  단가는 직전 주유에서 기억해 둔 값(lpg_price)이 미리 들어가 있으므로
+                     *  보통은 리터 하나만 치면 끝난다. 금액을 이미 적었으면 건드리지 않는다. */
+                    run {
+                        val q = expenseLiters.toDoubleOrNull() ?: 0.0
+                        val pr = lpgPrice.toDoubleOrNull() ?: 0.0
+                        val calc = if (q > 0.0 && pr > 0.0) Math.round(q * pr) else 0L
+                        LaunchedEffect(calc) {
+                            if (calc > 0L && expenseAmount.isBlank()) expenseAmount = calc.toString()
+                        }
+                    }
                     val fSug = com.callradar.app.FuelCalc.suggest(
                         com.callradar.app.FuelCalc.Fields(qty = expenseLiters, price = lpgPrice, amount = expenseAmount))
                     val sugChips = listOfNotNull(
@@ -858,6 +875,16 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                                         }
                                         val payLabel = when (trip.paymentType) { "card" -> "\uD83D\uDCB3"; "cash" -> "\uD83D\uDCB5"; else -> "" }
                                         val timeDisplay = if (trip.endTime.isNotEmpty()) "${trip.time}~${trip.endTime}" else trip.time
+                                        /* [2026-11-18] 의심스러운 운행은 목록에서 먼저 묻는다.
+                                         *  여태 앱은 이상한 기록도 조용히 보여줬고, 기사는 전표를 뽑아야 알았다.
+                                         *  실측(내 계정 7일): 1분 이하 6건 · 금액 0원 2건이 섞여 있었고
+                                         *  그중 #71737 은 연속배차 오탐이었다(승차가 없었다).
+                                         *  0원은 '금액입력'이 이미 띄우므로, 여기서는 **1분 이하**만 짚는다 —
+                                         *  픽업 직후 취소나 오탐일 확률이 높고, 맞다면 기사가 바로 지울 수 있다. */
+                                        val tooShort = trip.startMs > 0L && trip.endMs > trip.startMs &&
+                                            (trip.endMs - trip.startMs) < 90_000L && trip.fare > 0
+                                        if (tooShort) Text("\u26A0\uFE0F 1분짜리 운행이에요 — 승차가 맞나요?",
+                                            fontSize = 10.5.sp, color = red, fontWeight = FontWeight.Bold)
                                         Text("${trip.platform} $payLabel \u00B7 ${trip.date} \u00B7 $timeDisplay", fontSize = 11.sp, color = muted)
                                         // [\uD1B5\uD589\uB8CC] \uC190\uB2D8\uC774 \uB0B8 \uC694\uAE08\uC774 \uC544\uB2C8\uB77C \uAE30\uC0AC\uAC00 \uB300\uC2E0 \uB0B8 \uBE44\uC6A9 \u2014 \uB9E4\uCD9C\uACFC \uD5F7\uAC08\uB9AC\uC9C0 \uC54A\uAC8C \uB530\uB85C \uD45C\uC2DC
                                         if (trip.toll > 0) Text("\uD83D\uDEE3\uFE0F \uD1B5\uD589\uB8CC ${String.format("%,d", trip.toll)}\uC6D0", fontSize = 11.sp, color = Color(0xFF60A5FA))

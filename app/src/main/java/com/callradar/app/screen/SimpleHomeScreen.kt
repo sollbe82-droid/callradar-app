@@ -134,16 +134,17 @@ fun SimpleHomeScreen(
 
     // 오늘 매출 폴링 (classic /api/today와 동일: 콜제보 제외 서버측 처리)
     // [로딩개선] 마지막 값을 캐시해 열자마자 표시(0원 깜빡임·서버 슬립 30~60초 공백 제거), 서버 응답 오면 갱신
-    LaunchedEffect(Unit) {
-        // [영업일 계약] 달력날짜가 아니라 BusinessDay 로 센다 — 서버 호출(?dayStart=)과 축을 맞춘다.
+    /* [대표 제보 2026-11-17] "기본홈과 간편모드 매출이 달라."
+     *  기본홈은 화면에 돌아올 때마다 즉시 다시 읽는다(ON_RESUME). 간편홈은 그게 없어서
+     *  30초 주기로만 돌았고, 그 사이엔 캐시에 담아둔 **옛 값**을 보여줬다.
+     *  금액이 방금 바뀐 직후(교정·수동입력·새 운행 마감)에 두 화면을 번갈아 보면
+     *  한쪽은 새 값, 한쪽은 묵은 값이 뜬다 — 같은 앱이 같은 숫자를 다르게 말하는 셈이다.
+     *  그래서 읽는 일을 함수로 빼고, 주기 폴링과 화면 복귀 양쪽에서 같은 함수를 부른다. */
+    suspend fun fetchToday() {
+        if (userId.isEmpty()) return
         val dayKeyNow = com.callradar.app.BusinessDay.key(context)
-        if (prefs.getLong("cache_today_day", -1L) == dayKeyNow) {
-            val c = prefs.getInt("cache_today_fare", -1); if (c >= 0) todayFare = c
-        }
-        while (true) {
-            if (userId.isNotEmpty()) {
-                try {
-                    val ds = prefs.getInt("day_start_hour", 0)
+        try {
+            val ds = prefs.getInt("day_start_hour", 0)
                     val o = withContext(Dispatchers.IO) {
                         val conn = (URL("$SERVER_URL/api/today/$userId?dayStart=$ds").openConnection().apply { com.callradar.app.Auth.tok?.let { t -> if (t.isNotBlank()) setRequestProperty("Authorization", "Bearer $t") } } as HttpURLConnection).apply { connectTimeout = 8000; readTimeout = 15000 }
                         JSONObject(conn.inputStream.bufferedReader().readText())
@@ -161,10 +162,29 @@ fun SimpleHomeScreen(
                      *  '금액 미정' 을 같이 센다.** 그래서 문구를 '0원' 이라고 단정하지 않고
                      *  '금액이 안 잡힌' 으로 쓴다. 둘을 나누는 것은 서버 변경(S6)이라 승인 대기다. */
                     todayNoFare = o.optInt("noFareCount", 0)
-                    try { prefs.edit().putInt("cache_today_fare", todayFare).putInt("cache_today_nofare", todayNoFare).putLong("cache_today_day", dayKeyNow).apply() } catch (e: Exception) {}
-                } catch (e: Exception) {}
+            try { prefs.edit().putInt("cache_today_fare", todayFare).putInt("cache_today_nofare", todayNoFare).putLong("cache_today_day", dayKeyNow).apply() } catch (e: Exception) {}
+        } catch (e: Exception) {}
+    }
+
+    LaunchedEffect(Unit) {
+        // [영업일 계약] 달력날짜가 아니라 BusinessDay 로 센다 — 서버 호출(?dayStart=)과 축을 맞춘다.
+        //  캐시는 '열자마자 0원 깜빡임'을 없애려는 것이고, 바로 뒤 fetchToday() 가 덮는다.
+        val dayKeyNow = com.callradar.app.BusinessDay.key(context)
+        if (prefs.getLong("cache_today_day", -1L) == dayKeyNow) {
+            val c = prefs.getInt("cache_today_fare", -1); if (c >= 0) todayFare = c
+        }
+        while (true) { fetchToday(); delay(30000) }
+    }
+
+    // 화면 복귀 시 즉시 다시 읽는다 — 기본홈과 같은 규칙이어야 두 화면이 같은 숫자를 말한다.
+    run {
+        val lcOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+        DisposableEffect(lcOwner) {
+            val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+                if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) scope.launch { fetchToday() }
             }
-            delay(30000)
+            lcOwner.lifecycle.addObserver(obs)
+            onDispose { lcOwner.lifecycle.removeObserver(obs) }
         }
     }
     // [귀로내비] 수급 지수 1회 조회 (서버 5분 캐시) — 실패 시 조용히 미표시
@@ -242,7 +262,12 @@ fun SimpleHomeScreen(
                     workStart = rws; pausedTotal = rpt; pauseStart = rps; nowTick = System.currentTimeMillis()
                     prefs.edit().putLong("work_start", rws).putLong("work_paused_total", rpt).putLong("work_pause_start", rps).apply()
                     // [km폭주 수정③] pull은 미터 자동시작 안 함(유휴 보조폰 유령거리 차단). 원격 퇴근 시 중지+거리리셋.
-                    if (rws == 0L) { stopMeter(); prefs.edit().putBoolean("meter_local", false).putFloat("work_distance_m", 0f).apply(); workDist = 0f }
+                    /* [서브폰 궤적 2026-11-18] 원격 출근이 넘어오면 **서비스를 켠다.**
+                                 *  예전엔 "pull 은 미터 자동시작 안 함"이라 서브폰에 궤적이 아예 안 쌓였다.
+                                 *  이제 거리는 meter_local 로 막고(WorkSessionService) 궤적만 기록하므로
+                                 *  켜도 이중 누적이 나지 않는다. 미터 주인은 출근을 누른 폰 그대로다. */
+                                if (rws > 0L && pauseStart == 0L) startMeter()
+                                if (rws == 0L) { stopMeter(); prefs.edit().putBoolean("meter_local", false).putFloat("work_distance_m", 0f).apply(); workDist = 0f }
                 }
             } catch (e: Exception) {}
             delay(20000)
