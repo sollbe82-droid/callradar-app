@@ -347,8 +347,19 @@ class MainActivity : ComponentActivity() {
         var userNickname by remember { mutableStateOf(prefs.getString(KEY_NICKNAME, "") ?: "") }
         var userId by remember { mutableStateOf(prefs.getString(KEY_USER_ID, "") ?: "") }
         var onboardingDone by remember { mutableStateOf(prefs.getBoolean(KEY_ONBOARDING_DONE, false)) }
-        // 신규 설치에만 노출: 이미 온보딩 마친 기존 사용자는 건너뜀
-        var driverTypeChosen by remember { mutableStateOf(prefs.getBoolean("driver_type_chosen", false) || prefs.getBoolean(KEY_ONBOARDING_DONE, false)) }
+        /* ★★ [2026-11-20 전수조사] 여태 "driver_type_chosen" 이라는 **플래그**로 판정했다.
+         *  '나중에 선택할게요'를 누르거나 바깥을 한 번 잘못 눌러도 그 플래그가 켜졌다.
+         *  "나중에"가 아니라 **영원히**였다 — 다시는 안 떴다.
+         *
+         *  운영 실측(2026-11-20): 30일 활성 기사 87명 중 **76명(87%)이 차량유형 미설정**,
+         *  63명이 사납금 0원. 사납금이 0이면 '내 몫'이 매출과 같은 숫자로 나온다.
+         *  이 앱의 존재 이유가 그 숫자인데 대부분의 기사에게 무의미했다.
+         *
+         *  그래서 플래그가 아니라 **값 자체**로 판정한다. driver_type 이 비어 있으면 뜬다.
+         *  바로 아래 거점 팝업이 같은 이유로 이미 닫기를 막아놨다 —
+         *  "'나중에'를 두면 대부분 안 고르고, 그 기사에겐 영원히 빈 화면으로 남는다."
+         *  기사유형에도 같은 판단을 적용한다. */
+        var driverTypeChosen by remember { mutableStateOf(!(prefs.getString("driver_type", "") ?: "").isBlank()) }
         var isSetupComplete by remember { mutableStateOf(prefs.getBoolean("setup_complete", false) && androidx.core.content.ContextCompat.checkSelfPermission(this@MainActivity, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
         // [v23] 온보딩 갇힘 해소: 전체화면 권한게이트 제거 → 홈 바로 진입 + 작은 위치권한 팝업. 신규 설치만 1회 노출.
         var showSetupPopup by remember { mutableStateOf(!prefs.getBoolean("setup_complete", false)) }
@@ -420,10 +431,13 @@ class MainActivity : ComponentActivity() {
                     if (prefs.getString("home_mode", null) == null) e.putString("home_mode", "simple")
                     e.apply(); onboardingDone = true
                 })
-                else if (!driverTypeChosen) DriverTypePopup(onPicked = { type ->
-                    if (type != null) prefs.edit().putString("driver_type", type).apply()
-                    prefs.edit().putBoolean("driver_type_chosen", true).apply(); driverTypeChosen = true
-                })
+                /* [2026-11-20] 설정 팝업 다섯 개를 하나로 모았다 — SetupAllPopup.
+                 *  온보딩·기사유형·거점·위치권한·자동화가 줄줄이 떴고, 끝이 안 보이니 중간에 빠졌다.
+                 *  한 화면에 네 항목을 펼쳐 놓고 다 채워야 통과한다. */
+                else if (!driverTypeChosen) com.callradar.app.screen.SetupAllPopup(
+                    userId = userId,
+                    onDone = { driverTypeChosen = true; needHomeBase = false }
+                )
                 /* [2026-11-14] 거점 등록 — 기사유형 다음, 나머지 설정 팝업보다 앞.
                  *  귀로가 기사마다 다른 값이라 이게 없으면 귀로·레이더가 빈 화면으로 남는다.
                  *  서버가 "거점 없음"이라고 답했을 때만 뜬다(네트워크 실패로는 안 뜬다 — 터널에서 잠긴다). */
