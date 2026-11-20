@@ -1533,19 +1533,30 @@ class NaviIntentReceiver : AccessibilityService() {
             }
         } catch (e: Exception) {}
 
-        /* ★★ [2026-11-19] 공항 운행인데 통행료가 0이면 빠진 것이다.
+        /* ★★ [2026-11-19] 인천공항행인데 통행료가 0이면 빠진 것이다.
          *  실측 #73131(11/19) 59,000원 저장 / 전표 62,200원, #71xxx(11/17)도 같은 3,200원 차이.
          *  우버는 통행료를 '미터 요금만 입력' 화면에만 띄우고 그 화면을 놓치면 조용히 0이 된다.
-         *  공항은 통행료가 거의 항상 붙으니, 0이면 기사에게 물어보는 게 맞다. */
+         *
+         *  ★ [같은 날 정정] 대표 지적 — "운서동에서 공항 표를 잡으면 통행료가 없다.
+         *   이미 통행료 구간을 다 지났기 때문에."  맞다. 통행료는 공항이 받는 게 아니라
+         *   **다리가** 받는다(인천대교·영종대교). 영종도 안에서 탄 손님은 다리를 안 건넌다.
+         *   공항 대기줄에서 받는 짧은 콜이 여기 해당한다 — 하루에도 여러 번이다.
+         *   목적지만 보고 경고하면 그 전부가 오탐이 되고, 오탐이 쌓이면 진짜 누락 때도 안 보게 된다.
+         *
+         *   그래서 **다리를 건넜을 때만** 묻는다:
+         *    ① 출발이 영종도 밖이고   ② 직선거리 15km 이상.
+         *   김포공항은 아예 뺀다 — 서울 안이고 통행료 없이 가는 게 정상이다. */
         try {
-            val toAirport = (lat in 37.42..37.50 && lng in 126.42..126.50) ||   // 인천공항 T1·T2
-                            (lat in 37.54..37.58 && lng in 126.78..126.82)      // 김포공항
-            if (toAirport && pendingToll <= 0 && actualFare > 0) {
-                sendDebugLog("TOLL_MISS_AIRPORT", "#$tripId | ${actualFare}원 | 공항행인데 통행료 0")
+            val toIcn   = lat in 37.42..37.50 && lng in 126.42..126.50     // 인천공항 T1·T2
+            val fromYj  = originLat in 37.42..37.57 && originLng in 126.34..126.62  // 영종도·공항 일대
+            val farEnough = originLat != 0.0 && lat != 0.0 &&
+                            distanceMeters(originLat, originLng, lat, lng) >= 15000.0
+            if (toIcn && !fromYj && farEnough && pendingToll <= 0 && actualFare > 0) {
+                sendDebugLog("TOLL_MISS_AIRPORT", "#$tripId | ${actualFare}원 | 인천공항행(다리 건넘)인데 통행료 0")
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
                     nm.createNotificationChannel(android.app.NotificationChannel("callradar_farecheck", "요금 확인", android.app.NotificationManager.IMPORTANCE_HIGH))
-                    val txt = "공항 운행인데 통행료가 0원으로 잡혔어요. 영수증을 보고 기록에서 통행료를 넣어주세요."
+                    val txt = "인천공항 운행인데 통행료가 0원으로 잡혔어요. 영수증을 보고 기록에서 통행료를 넣어주세요."
                     val n = android.app.Notification.Builder(this, "callradar_farecheck")
                         .setSmallIcon(android.R.drawable.ic_dialog_alert)
                         .setContentTitle("⚠️ 통행료 확인")
