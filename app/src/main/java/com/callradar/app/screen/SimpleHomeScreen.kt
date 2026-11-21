@@ -819,6 +819,34 @@ fun SimpleHomeScreen(
                         }
                     }
                 }
+                /* ★★ [2026-11-22] 근무가 비정상적으로 길면 **먼저 말한다.**
+                 *  기본홈(HomeScreen)에는 11/18 에 넣었는데 여기엔 안 넣었다. 한쪽만 고쳤다.
+                 *  그 사이 대표 폰에 **42시간 14분**이 초록색으로 떠 있었다(11/20 06시 출근분).
+                 *  서버는 그 근무를 아예 모르고 있었고(work_start=0) 폰만 혼자 세고 있었다.
+                 *  42시간이면 시간당 수입·실차율이 전부 무의미해지는데 화면은 정상이라는 색이었다.
+                 *
+                 *  전수조사(11/20): 63명이 1시간 이상 멍하니 열린 세션 300개, 합쳐 1,045시간.
+                 *  대표만의 일이 아니다. 간편모드 쓰는 기사에게는 이 경고가 아예 없었다. */
+                if (active && !paused && workStart > 0L) {
+                    val shiftH = (nowTick - workStart) / 3600000.0
+                    if (shiftH >= 16.0) {
+                        Spacer(Modifier.height(12.dp))
+                        Card(modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF241A0E)),
+                            shape = RoundedCornerShape(14.dp)) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text("\u26A0\uFE0F 퇴근을 놓치신 것 같아요", fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold, color = accent)
+                                Text(java.text.SimpleDateFormat("M월 d일 HH:mm", java.util.Locale.KOREA)
+                                        .format(java.util.Date(workStart)) +
+                                     "부터 ${shiftH.toInt()}시간째 근무 중입니다.\n" +
+                                     "퇴근을 누르면 이 시간이 그대로 기록돼요 — 맞지 않으면 지금 마감해 주세요.",
+                                    fontSize = 11.5.sp, color = Color(0xFFD9C3A4), lineHeight = 17.sp,
+                                    modifier = Modifier.padding(top = 3.dp))
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(18.dp))
                 if (!active) {
                     Button(onClick = doStart, modifier = Modifier.fillMaxWidth().height(50.dp), colors = ButtonDefaults.buttonColors(containerColor = green), shape = RoundedCornerShape(14.dp)) { Text("🟢 출근하기", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp) }

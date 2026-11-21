@@ -39,6 +39,25 @@ object BusinessDay {
      * (이번 사고가 정확히 그 상태였다 — 저장 시점 키만 비교하니 지난 구간이 살아남았다).
      */
     fun startOf(ctx: Context, t: Long = System.currentTimeMillis()): Long {
+        /* ★★ [2026-11-22] '자유 출퇴근'(midnight_rule=shift)을 여기서 안 봤다.
+         *
+         *  제보(1189/은평/법인, 11/21): "영업시작시간 06시로 되어있었고 오늘은 04시부터
+         *  일해야되서 설정 들어가서 자유출퇴근으로 바꾸고 메인화면에서 퇴근하기 누르고
+         *  출근하기 했는데도 **이전 영업일이 그대로 따라오더라고요**."
+         *  그분은 day_start_hour 를 04 로 내려서 스스로 해결했다. 우회지 해결이 아니다.
+         *
+         *  자유 출퇴근을 고른 기사는 "내가 출근 누른 때부터가 오늘"이라고 기대한다.
+         *  그 모드에서 고정 시각이 개입하면 설정의 뜻 자체가 뒤집힌다.
+         *  평소보다 일찍 나가는 날마다 설정을 고쳐야 하는데, 그걸 아는 기사가 몇이나 되겠나.
+         *  모르는 기사는 그날 매출이 통째로 어제 칸에 들어간 줄도 모른다.
+         *
+         *  근무 중이 아니면(퇴근~다음 출근 사이) 기준 삼을 출근 시각이 없으므로
+         *  기존 고정 시각 방식으로 떨어진다. */
+        val pr = prefs(ctx)
+        if ((pr.getString("midnight_rule", "end") ?: "end") == "shift") {
+            val ws = pr.getLong("work_start", 0L)
+            if (ws > 0L && t >= ws) return ws
+        }
         val h = startHour(ctx)
         val c = Calendar.getInstance(TimeZone.getTimeZone("Asia/Seoul"))
         c.timeInMillis = t

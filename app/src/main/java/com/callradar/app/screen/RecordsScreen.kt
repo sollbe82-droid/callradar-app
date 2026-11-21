@@ -523,6 +523,11 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                             // [유실 방지] 저장 성공(2xx) 확인 후에만 다이얼로그 닫고 필드 비움. 실패 시 다이얼로그 유지 + 안내(운행은 오프라인 큐가 없어 재입력 필요).
                             val ok = withContext(Dispatchers.IO) { try {
                                 val json = JSONObject().apply { put("user_id", userId); put("platform", if (isReportMode) "콜제보" else manualPlatform); put("originName", manualOrigin); put("destName", manualDest.ifBlank { "미정" }); put("fare", manualFare.toIntOrNull() ?: 0); put("tip", manualTip.toIntOrNull() ?: 0); put("promo", manualPromo.toIntOrNull() ?: 0); put("promo_type", manualPromoType); put("payment_type", if (isReportMode) "report" else manualPaymentType); put("source", if (isReportMode) "report" else "manual")
+                                    /* ★★ [2026-11-22] 기사가 고른 날짜를 business_date 로 **그대로 보낸다.**
+                                     *  여태 started_at 만 보내고 영업일은 서버가 추측했다. 기사가 화면에서
+                                     *  날짜를 명시적으로 골랐는데 그 선택이 전달되지 않았다.
+                                     *  고른 날짜가 곧 그 기사의 영업일이다 — 추측할 일이 아니다. */
+                                    if (!isReportMode) put("business_date", manualDate)
                                     run { val nowCal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Seoul")); val h = (if (manualHour.isNotEmpty()) manualHour else nowCal.get(Calendar.HOUR_OF_DAY).toString()).padStart(2, '0'); val m = (if (manualMinute.isNotEmpty()) manualMinute else nowCal.get(Calendar.MINUTE).toString()).padStart(2, '0'); val fullSdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.getDefault()); fullSdf.timeZone = TimeZone.getTimeZone("Asia/Seoul"); val kstDate = fullSdf.parse("${manualDate}T${h}:${m}:00"); val utcSdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.getDefault()); utcSdf.timeZone = TimeZone.getTimeZone("UTC"); put("started_at", utcSdf.format(kstDate!!)) }
                                 }
                                 val conn = (URL("$SERVER_URL/api/trips/manual").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply { requestMethod = "POST"; setRequestProperty("Content-Type", "application/json; charset=utf-8"); doOutput = true; connectTimeout = 8000; readTimeout = 15000 }; conn.outputStream.use { it.write(json.toString().toByteArray(Charsets.UTF_8)); it.flush() }
@@ -814,7 +819,14 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                 // [v19] 실적 가져오기 (카메라/갤러리/파일 → 확인표) — 모든 탭에서 진입
                 CaptureButton()   // [v92] 하루 매출·내역 캡처 — 톡방에 올리는 게 대부분 이 화면이다
                 TextButton(onClick = { com.callradar.app.ImageImportActivity.start(ctx) }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("📥 가져오기", fontSize = 13.sp, color = accent, fontWeight = FontWeight.Bold) }
-                if (selectedTab == 0) { TextButton(onClick = { isReportMode = false; manualDate = todayStr; manualOrigin = ""; manualDest = ""; manualFare = ""; manualTip = ""; manualPromo = ""; manualHour = ""; manualMinute = ""; manualPaymentType = "card"; showManualDialog = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("+ 추가", fontSize = 13.sp, color = accent, fontWeight = FontWeight.Bold) } }
+                /* ★★ [2026-11-22] todayStr 은 remember 라 **화면이 처음 만들어질 때 한 번만** 계산된다.
+                 *  앱을 켜둔 채 자정을 넘기면 어제 날짜가 그대로 박혀 있다.
+                 *  실측: 11/22 07:49 에 넣은 길빵 78,900원이 11/20 칸으로 들어갔다.
+                 *  야간 기사는 자정을 넘겨 입력하는 게 일상이라 이게 상시 어긋난다.
+                 *  → 누르는 그 순간의 날짜로 다시 계산한다. */
+                if (selectedTab == 0) { TextButton(onClick = { isReportMode = false
+                    manualDate = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA)
+                        .apply { timeZone = TimeZone.getTimeZone("Asia/Seoul") }.format(Date()); manualOrigin = ""; manualDest = ""; manualFare = ""; manualTip = ""; manualPromo = ""; manualHour = ""; manualMinute = ""; manualPaymentType = "card"; showManualDialog = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("+ 추가", fontSize = 13.sp, color = accent, fontWeight = FontWeight.Bold) } }
                 if (selectedTab == 2) { TextButton(onClick = { editingExpenseId = null; expenseCategory = "LPG"; expenseDate = todayStr; expenseAmount = ""; expenseMemo = ""; expenseType = "business"; showExpenseDialog = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("+ 지출", fontSize = 13.sp, color = accent, fontWeight = FontWeight.Bold) } }
             }
         }
