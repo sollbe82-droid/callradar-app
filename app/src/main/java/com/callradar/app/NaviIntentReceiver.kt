@@ -1569,10 +1569,15 @@ class NaviIntentReceiver : AccessibilityService() {
          *  그리고 방향이 틀렸다. 앱이 금액을 **고쳐 쓰면** 기사는 틀린 줄도 모른다.
          *  11/17 정관 그대로다 — "틀린 숫자 대신 빈 칸을 남긴다. 모르면 모른다고 두는 게 맞다.
          *  이 앱의 숫자는 사납금 정산에 쓰인다."
-         *  의심스러우면 기록만 남기고 값은 건드리지 않는다. 판단은 전표를 쥔 기사가 한다. */
+         *  대표 재지시: "미터기 금액 그대로, 원 단위만 절삭하고 10원 단위는 기록되게."
+         *  그래서 **1원 자리만 버린다.** 10원 자리는 살린다(15,288 → 15,280).
+         *  올림이 아니라 버림이다 — 모르는 돈을 만들어 내지 않는다. */
         try {
-            if (actualFare > 0 && actualFare % 10 != 0)
-                sendDebugLog("FARE_ODD", "#$tripId | ${actualFare}원 (10원 단위 아님 — 값은 그대로 둠)")
+            if (actualFare > 0 && actualFare % 10 != 0) {
+                val cut = (actualFare / 10) * 10       // 올리지 않는다 — 버린다
+                sendDebugLog("FARE_ODD", "#$tripId | ${actualFare}원 → ${cut}원 (원 단위 절삭)")
+                actualFare = cut
+            }
         } catch (e: Exception) {}
 
         /* ★★ [2026-11-19] 인천공항행인데 통행료가 0이면 빠진 것이다.
