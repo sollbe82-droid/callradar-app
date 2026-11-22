@@ -138,6 +138,10 @@ class NaviIntentReceiver : AccessibilityService() {
     @Volatile private var lastUberProbeAt = 0L   // [v3.2.0] UBER_SCREEN 진단 로그 쿨다운
     @Volatile private var lastTmoneyProbeAt = 0L // [v3.2.4] TMONEY_SCREEN 진단 로그 쿨다운
     @Volatile private var lastTypeLogAt = 0L     // [v3.2.7] UBER_TYPED 로그 쿨다운(타이핑은 글자마다 온다)
+    /* [2026-11-22 우버 이어타기] 같은 운행에서 요금 입력이 **또** 들어오면 앞 손님은 이미 내렸다. */
+    @Volatile private var uberTypedAt = 0L
+    @Volatile private var uberTypedTrip = -1
+    @Volatile private var uberTypedFare = 0
     /** [2026-11-16] 우버 요금칸을 마지막으로 친 시각. 마감이 이 직후면 '치다 만 값'이다. */
     /** 입력이 끝났다고 보는 간격. 이보다 빨리 마감되면 중간값으로 간주한다. */
     @Volatile private var lastPromoProbeAt = 0L  // [2026-11-13] UBER_PROMO_PROBE 로그 쿨다운
@@ -389,6 +393,38 @@ class NaviIntentReceiver : AccessibilityService() {
                 val v = Regex("([0-9][0-9,]{2,})").find(typed.replace("₩", ""))
                     ?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull() ?: 0
                 if (v in 3000..500000) {
+                    /* ★★ [2026-11-22] 우버 **이어타기**(연속배차) — 앞 손님 요금이 덮어써지던 것.
+                     *
+                     *  대표 지적: "이어 타기를 했는데 그게 누락된 거 아닐까? 우버는 계속 이어 타는 게 되니까."
+                     *  실측 11/22 로그가 그대로 보여준다:
+                     *    18:57:38  TRIP_START  #76349 우버
+                     *    19:08:57  UBER_TYPED  #76349 | 8400원   ← 첫 손님. 정확히 읽었다
+                     *    (종료 신호 없음 — 다음 콜이 바로 붙어 END_SCREEN 이 안 뜬다)
+                     *    19:25     저장         #76349 = 8900원   ← 두 번째 손님 요금으로 덮임
+                     *  전표에는 19:09 8,400원과 19:25 8,900원이 **두 건**으로 찍혀 있었다.
+                     *  8,400원이 통째로 사라진 것이다.
+                     *
+                     *  왜 기존 장치가 못 잡았나: R1 이어타기 회복은 '손님 탑승' **버튼 클릭**으로만 돈다.
+                     *  카카오T·티머니고는 기사가 누르지만 **우버는 누를 버튼이 없다**(자동으로 넘어간다).
+                     *  그래서 우버만 이 구멍에 빠진다. 하루 BOARDING 로그가 3건뿐인 이유다.
+                     *
+                     *  단서는 타이핑 자체다. **우버에서 요금을 친다 = 그 손님이 내렸다.**
+                     *  그러니 열린 운행에서 요금 입력이 또 오면 앞 운행은 이미 끝난 것이다.
+                     *  앞에 친 금액으로 마감하면, 새 운행은 기존 경로(lastTripId<=0)가 알아서 연다.
+                     *
+                     *  3분·다른 금액 조건: 오타를 고쳐 치는 건 몇 초 안에 같은 자리에서 일어난다.
+                     *  그건 한 손님이므로 쪼개면 안 된다. 11/17 FARE_TYPING_CUT 사고가
+                     *  '시간만 보고 정상 입력을 지운' 것이었다 — 여기선 시간에 **금액 변화**를 겹쳐 둔다. */
+                    val tNow = System.currentTimeMillis()
+                    if (uberTypedTrip == lastTripId && uberTypedAt > 0L && uberTypedFare in 3000..500000 &&
+                        v != uberTypedFare && tNow - uberTypedAt >= 180_000L) {
+                        val prev = uberTypedFare
+                        sendDebugLog("UBER_CARRY", "#$lastTripId | 앞손님 ${prev}원 마감 → 새손님 ${v}원 입력(${(tNow - uberTypedAt)/60000}분 뒤)")
+                        uberTypedAt = 0L; uberTypedTrip = -1; uberTypedFare = 0
+                        lastDetectedFare = prev
+                        try { finalizeCurrentTrip(prev) } catch (e: Exception) { Log.e(TAG, "이어타기 마감 실패", e) }
+                    }
+                    uberTypedAt = tNow; uberTypedTrip = lastTripId; uberTypedFare = v
                     lastDetectedFare = v
                     /* [2026-11-17] 여기 있던 "타이핑 직후 마감이면 치다 만 숫자" 검사는 뺐다.
                      *  우버는 금액을 다 치고 확인을 누르면 마지막 타이핑과 마감 사이가 2~3초다.
@@ -1521,16 +1557,22 @@ class NaviIntentReceiver : AccessibilityService() {
                 }
             }
         } catch (e: Exception) {}
-        /* ★★ [2026-11-19 전표 대조] 한국 택시 요금은 **100원 단위**다. 미터기도, 통행료도, 우버 호출료도.
-         *  실측 #73246: 15,288원으로 저장됐는데 전표는 15,300원이었다. 12원 차이.
-         *  100으로 안 떨어지는 숫자는 요금이 아니다 — 화면의 다른 값을 금액으로 읽었거나 읽다 만 것이다.
-         *  가까운 100원으로 맞춘다(최대 50원 이동). 얼마나 어긋났는지는 로그로 남긴다. */
+        /* ★★ [2026-11-22 철회] 100원 단위로 **맞추던 것**을 뺀다. 읽은 값 그대로 둔다.
+         *
+         *  11/19 에 넣었다. 근거는 "한국 택시 요금은 100원 단위"였고, 실측 #73246 이
+         *  15,288원으로 저장됐는데 전표가 15,300원이어서 맞는 보정처럼 보였다.
+         *
+         *  대표 지적(11/22): "10원 단위 기록하게 해. 100원 단위니까 문제가 생긴다고 해."
+         *  미터기 요금은 100원 단위라도 기사 손에 들어오는 금액은 아니다 —
+         *  플랫폼 수수료·할인·보너스가 붙으면 10원 자리가 살아 있다.
+         *
+         *  그리고 방향이 틀렸다. 앱이 금액을 **고쳐 쓰면** 기사는 틀린 줄도 모른다.
+         *  11/17 정관 그대로다 — "틀린 숫자 대신 빈 칸을 남긴다. 모르면 모른다고 두는 게 맞다.
+         *  이 앱의 숫자는 사납금 정산에 쓰인다."
+         *  의심스러우면 기록만 남기고 값은 건드리지 않는다. 판단은 전표를 쥔 기사가 한다. */
         try {
-            if (actualFare > 0 && actualFare % 100 != 0) {
-                val fixed = ((actualFare + 50) / 100) * 100
-                sendDebugLog("FARE_NOT_100", "#$tripId | ${actualFare}원 → ${fixed}원")
-                actualFare = fixed
-            }
+            if (actualFare > 0 && actualFare % 10 != 0)
+                sendDebugLog("FARE_ODD", "#$tripId | ${actualFare}원 (10원 단위 아님 — 값은 그대로 둠)")
         } catch (e: Exception) {}
 
         /* ★★ [2026-11-19] 인천공항행인데 통행료가 0이면 빠진 것이다.

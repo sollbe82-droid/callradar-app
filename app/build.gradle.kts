@@ -28,16 +28,18 @@ android {
         applicationId = "com.callradar.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 113
-        versionName = "3.1.3"
+        versionCode = 130
+        versionName = "3.3.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // [v22] 카카오맵 네이티브 앱 키 — local.properties의 KAKAO_NATIVE_KEY 사용(코드/깃에 하드코딩 X)
         buildConfigField("String", "KAKAO_NATIVE_KEY", "\"${keystoreProps.getProperty("KAKAO_NATIVE_KEY") ?: ""}\"")
         // [v43] 카카오 네이티브 로그인 SDK 리다이렉트 스킴(kakao{네이티브키}://oauth) 매니페스트 치환값
         manifestPlaceholders["KAKAO_NATIVE_KEY"] = keystoreProps.getProperty("KAKAO_NATIVE_KEY") ?: ""
     }
-    // [스토어 분기] play = 접근성 OFF(구글 정책 안전), onestore = 접근성 ON(v9 완전자동)
-    // 접근성 서비스(NaviIntentReceiver) 등록은 각 flavor의 매니페스트에서만 병합됨.
+    // [스토어 분기] 접근성 서비스(NaviIntentReceiver) 등록은 각 flavor 매니페스트에서만 병합된다.
+    //  ※ [2026-11-08 정정] 예전 주석이 'play = 접근성 OFF' 라고 적혀 있었는데 **사실과 다르다.**
+    //    2026-08-28 결정으로 play flavor 에도 접근성이 선언돼 있다(app/src/play/AndroidManifest.xml 참조).
+    //    그 주석 하나 때문에 "플레이는 반쪽 앱"이라는 잘못된 진단을 한 번 했다. 코드를 보고 말할 것.
     flavorDimensions += "store"
     productFlavors {
         create("play") {
