@@ -412,12 +412,19 @@ class NaviIntentReceiver : AccessibilityService() {
                      *  그러니 열린 운행에서 요금 입력이 또 오면 앞 운행은 이미 끝난 것이다.
                      *  앞에 친 금액으로 마감하면, 새 운행은 기존 경로(lastTripId<=0)가 알아서 연다.
                      *
-                     *  3분·다른 금액 조건: 오타를 고쳐 치는 건 몇 초 안에 같은 자리에서 일어난다.
+                     *  간격·다른 금액 조건: 오타를 고쳐 치는 건 몇 초 안에 같은 자리에서 일어난다.
                      *  그건 한 손님이므로 쪼개면 안 된다. 11/17 FARE_TYPING_CUT 사고가
-                     *  '시간만 보고 정상 입력을 지운' 것이었다 — 여기선 시간에 **금액 변화**를 겹쳐 둔다. */
+                     *  '시간만 보고 정상 입력을 지운' 것이었다 — 여기선 시간에 **금액 변화**를 겹쳐 둔다.
+                     *
+                     *  ★ [2026-11-23] 3분 → 60초. 대표 설명:
+                     *   "우버는 종료 전에 콜을 주거든. 또 그걸 눌러놓고 있다가 그 사람을 태우러 가니까
+                     *    그 사이가 시간이 그 정도 소요될 때도 있고 **바로 탈 때도 있어**."
+                     *   바로 타고 짧게 가면 두 번째 입력이 3분 안에 온다. 그러면 못 잡고 또 뭉친다.
+                     *   우버 요금칸은 글자마다 신호가 와서 15,288 을 치면 1528 → 15288 이 1초 안에 찍힌다.
+                     *   60초면 오타 수정은 절대 안 걸리고, 이어타기는 손님을 태우고 내리는 시간이 있어 넘는다. */
                     val tNow = System.currentTimeMillis()
                     if (uberTypedTrip == lastTripId && uberTypedAt > 0L && uberTypedFare in 3000..500000 &&
-                        v != uberTypedFare && tNow - uberTypedAt >= 180_000L) {
+                        v != uberTypedFare && tNow - uberTypedAt >= 60_000L) {
                         val prev = uberTypedFare
                         sendDebugLog("UBER_CARRY", "#$lastTripId | 앞손님 ${prev}원 마감 → 새손님 ${v}원 입력(${(tNow - uberTypedAt)/60000}분 뒤)")
                         uberTypedAt = 0L; uberTypedTrip = -1; uberTypedFare = 0
@@ -431,6 +438,11 @@ class NaviIntentReceiver : AccessibilityService() {
                      *  정상 입력이 전부 그 검사에 걸려 11/17 두 건(60,100·61,200원)이 0원이 됐다.
                      *  치다 만 숫자는 거리로 잡는다 — finalizeCurrentTrip 의 FARE_SUSPECT_ZERO. */
                     try { sendDebugLog("UBER_TYPED", "#$lastTripId | ${v}원 | ${typed.take(40)}") } catch (e: Exception) {}
+                    /* [2026-11-23] 여기에 화면 트리를 통째로 찍는 진단을 잠깐 넣었다가 뺐다.
+                     *  우버 요금 화면에는 **손님 이름**이 떠 있다(영상 실측: 금액칸 위에 그대로 보인다).
+                     *  그걸 긁어 서버로 보내면, 기사 56명분 손님 정보를 모으는 꼴이 된다.
+                     *  개인위치정보까지 암호화하는 앱에서 이쪽이 뚫리면 앞뒤가 안 맞는다.
+                     *  우버 화면은 기사마다 같으므로 **대표 폰 한 대**로 확인하고 지운다. */
                 }
             }
         }
