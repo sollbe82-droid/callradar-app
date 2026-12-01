@@ -94,6 +94,7 @@ private const val R_BOOKINGS = "bookings"
 private const val R_AI = "ai_assistant"
 private const val R_MAP = "driver_map"
 private const val R_KNOWHOW = "knowhow"
+private const val R_COMPANY = "company"   // [회사 조건 2026-11-24] 비공개인 법인·조합 조건을 표면으로
 
 // 한 항목(타일/행 공통 데이터). onClick으로 동작.
 private data class MoreEntry(
@@ -155,6 +156,7 @@ fun MoreScreen(userId: String, onLogout: () -> Unit, onOpenDailySettlement: () -
         }
         R_MAP -> DriverMapScreen(userId = userId, onBack = { route = R_HOME })
         R_KNOWHOW -> KnowHowScreen(userId = userId, onBack = { route = R_HOME })
+        R_COMPANY -> CompanyScreen(onBack = { route = R_HOME })
     }
 }
 
@@ -614,6 +616,7 @@ private fun AiAssistantView(userId: String, context: Context, accent: Color, mut
 
 @Composable
 private fun MoreHome(userId: String, onLogout: () -> Unit, onOpenDailySettlement: () -> Unit, homeScroll: ScrollState, onNavigate: (String) -> Unit) {
+    var showSetupAll by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val prefs = context.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
     val card = AppTheme.card; val accent = Color(0xFFF59E0B)
@@ -662,9 +665,28 @@ private fun MoreHome(userId: String, onLogout: () -> Unit, onOpenDailySettlement
     }
 
     // ----- 그룹/항목 구성 -----
+    if (showSetupAll) com.callradar.app.screen.SetupAllPopup(userId = userId, onDone = { showSetupAll = false })
+
     val groups = listOf(
         MoreGroup("오늘 할 일", listOfNotNull(
-            MoreEntry("📋", "일일 마감", "전표·연료비로 매출 정리·회사 제출", chevron = true) { onOpenDailySettlement() },
+            /* [2026-11-28 대표 지적] "지금은 완료 회사 제출이 필요가 없어. 회사랑 B2B를 하지 않기 때문에."
+             *  그리고 "전표를 맞추는 기능을 어디에서도 찾을 수가 없어."
+             *
+             *  두 화면이 같은 전표 사진으로 다른 일을 하고 있었다:
+             *    일일 마감(DailySettlementScreen) — 총매출 검증 + **회사 제출**
+             *    전표로 맞추기(MeterReceiptActivity) — **운행 건별로 통행료·호출료 채우기**
+             *  기사에게 값을 주는 쪽은 뒤쪽인데, 메뉴에 먼저 보이는 건 앞쪽이었다.
+             *  그래서 "일치 — 검증 완료"까지 보고도 운행 기록은 그대로였다.
+             *
+             *  회사 제출은 B2B 를 시작할 때 다시 연다. 화면 코드는 그대로 둔다(지우지 않는다). */
+            MoreEntry("🧾", "전표로 매출 맞추기", "통행료·호출료·놓친 운행을 한 번에", chevron = true) {
+                try { com.callradar.app.MeterReceiptActivity.start(context) } catch (e: Exception) {}
+            },
+            /* [2026-11-29] 첫 실행이 '접근성 하나'로 바뀌면서 SetupAllPopup 은 자동으로 안 뜬다.
+             *  한 번에 다 맞추고 싶은 사람을 위해 여기 둔다. */
+            MoreEntry("⚡", "설정 한 번에 다 하기", "차량유형·사납금·거점·권한을 한 화면에서", chevron = true) {
+                showSetupAll = true
+            },
             MoreEntry("🚕", "운행 버튼", "화면 위 플로팅 버튼으로 GPS 기록",
                 right = if (floatingOn) "켜짐" else "꺼짐", rightKind = if (floatingOn) 1 else 2,
                 badge = if (floatingOn) "켜짐" else "꺼짐", badgeKind = if (floatingOn) 1 else 2) {
@@ -745,6 +767,10 @@ private fun MoreHome(userId: String, onLogout: () -> Unit, onOpenDailySettlement
                 try { com.callradar.app.InsightsActivity.start(context) } catch (e: Exception) {}
             },
             MoreEntry("🏆", "랭킹", "기사 랭킹·내 순위", chevron = true) { onNavigate(R_RANKING) },
+            /* [회사 조건] 법인 조건은 전부 비공개라 알려면 그 회사까지 가야 한다.
+             *  조합택시는 출자금만 공개고 매달 나가는 돈은 공식 홈페이지에서도 그림으로만 있다.
+             *  기사들이 적어서 표면으로 올린다. 1명이 적어도 공개하고, 인원수를 같이 적는다. */
+            MoreEntry("🏢", "회사 조건", "사납금·차량·근무형태 — 기사들이 적은 실제 조건", chevron = true) { onNavigate(R_COMPANY) },
             // [2026-08-28] 라벨이 "이번 달"이었는데 실제로는 month 파라미터 없이 부르므로 **전체 기간**이 나온다.
             //  탈퇴 안내가 "먼저 내보내기를 하라"고 권하는 마당에, 범위를 잘못 알리면 다 받은 줄 알고 지운다.
             MoreEntry("📥", "내 운행기록 파일로 저장", "지금까지의 운행 전부 · 엑셀에서 열림", right = "엑셀") {
@@ -1272,6 +1298,10 @@ private fun SettlementSettings(userId: String, context: Context, card: Color, ac
     var tmoneyFee by remember { mutableStateOf(feeRateFloat(prefs, "fee_tmoney")) }
     var fuelType by remember { mutableStateOf(prefs.getString("fuel_type", "lpg") ?: "lpg") }  // [v24] lpg | ev(전기차 충전)
     var showLpgDialog by remember { mutableStateOf(false) }
+    /* [2026-11-25] 하루 연료비를 직접 정하는 칸. 다이얼로그의 본문과 저장 버튼이 **다른 람다**라
+     *  여기(컴포저블 스코프)에 둬야 둘 다 본다. 빈 문자열 = 안 정함 → 실측을 쓴다. */
+    var fuelManual by remember { mutableStateOf(
+        prefs.getInt("fuel_daily_manual", -1).let { if (it >= 0) it.toString() else "" }) }
 
     fun saveSettingsToServer() {
         scope.launch {
@@ -1500,6 +1530,11 @@ private fun SettlementSettings(userId: String, context: Context, card: Color, ac
                         if (measuredDaily > 0) {
                             Text("하루 연료비: ${String.format("%,d", measuredDaily)}원", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = accent)
                             Text("최근 60일 실제 연료 지출 ÷ 운행일수로 자동 계산돼요.", fontSize = 11.sp, color = muted)
+                            /* [2026-11-26 기사 제보] "전기차 309원이 계속 뜨는데 0원으로 바꿀 수 있나요?"
+                             *  충전·주유를 한두 번만 적은 기사는 나눗셈 결과가 터무니없이 작게 나온다.
+                             *  그런데 화면은 그 숫자만 보여주니 고장으로 보인다. 왜 그런지 한 줄로 말한다. */
+                            Text("기록이 적으면 실제보다 작게 나올 수 있어요. 아래에서 직접 정하시면 그 값이 쓰입니다.",
+                                fontSize = 10.sp, color = accent, lineHeight = 13.sp)
                         } else {
                             // 정관: 숫자를 못 만들면 '—' 를 쓰지 않는다. 언제 나오는지를 준다.
                             Text("하루 연료비: 주유 1회 기록 후", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = accent)
@@ -1508,10 +1543,37 @@ private fun SettlementSettings(userId: String, context: Context, card: Color, ac
                         Text("💡 단가·보조금·경감률을 따로 적지 않아도 됩니다. 실제 쓴 돈으로 계산해요.", fontSize = 10.sp, color = muted, modifier = Modifier.padding(top = 6.dp))
                     }
                 }
+                /* ★★ [2026-11-25 대표 지적] "유류비를 고정해놓은 게 없는데 그 항목 칸도 안 보여."
+                 *
+                 *  8/29 에 가스 설정 여섯 칸을 지우고 실측 자동 계산으로 바꿨다. 그건 맞는 결정이었다 —
+                 *  추정 칸이 안 채워져 순수익이 부풀어 보이던 문제가 그걸로 풀렸다.
+                 *  그런데 **고칠 길까지 같이 없앴다.** 실측값이 틀려도(회사가 가스를 대는 기사,
+                 *  주유 기록을 몇 번 빠뜨린 기사) 손댈 수가 없고, 어디서 온 숫자인지도 안 보인다.
+                 *  홈에 −14,994원이 떠도 그게 뭔지 알 방법이 없었다.
+                 *
+                 *  그래서 **덮어쓰는 칸 하나만** 되살린다. 여섯 칸이 아니라 결과값 하나다.
+                 *  비워두면 예전처럼 실측이 쓰인다 — 기본 동작은 그대로다.
+                 *  회사가 가스를 대는 기사는 0 을 적으면 된다(0 도 '적었다'로 친다). */
+                Spacer(Modifier.height(10.dp))
+                Column {
+                    Text("직접 정하기 (비워두면 위 실측값)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = AppTheme.text)
+                    OutlinedTextField(
+                        value = fuelManual,
+                        onValueChange = { fuelManual = it.filter { c -> c.isDigit() }.take(7) },
+                        label = { Text("하루 연료비 (원)", color = muted, fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                    )
+                    Text("회사가 가스를 대주면 0 을 적으세요. 비워두면 실측이 쓰입니다.",
+                        fontSize = 10.sp, color = muted, modifier = Modifier.padding(top = 4.dp))
+                }
             } },
             confirmButton = { Button(onClick = {
-                // 연료 종류만 저장한다. 나머지 가스 키는 더 이상 쓰지 않는다.
-                prefs.edit().putString("fuel_type", fuelType).apply()
+                // 연료 종류 + 직접 정한 하루 연료비. 비워두면 키를 지워 실측으로 되돌린다.
+                val ed = prefs.edit().putString("fuel_type", fuelType)
+                val m = fuelManual.trim()
+                if (m.isEmpty()) ed.remove("fuel_daily_manual") else ed.putInt("fuel_daily_manual", m.toIntOrNull() ?: 0)
+                ed.apply()
                 showLpgDialog = false
             }, colors = ButtonDefaults.buttonColors(containerColor = accent)) { Text("저장", color = Color.Black) } },
             dismissButton = { OutlinedButton(onClick = { showLpgDialog = false }) { Text("취소") } }, containerColor = AppTheme.card)

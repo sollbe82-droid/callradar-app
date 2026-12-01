@@ -100,6 +100,28 @@ class FloatingTripService : Service() {
          *  → 결제·요금 입력 화면을 보면 배지를 잠깐 비킨다. 기사 조작이 먼저다. */
         @Volatile var instance: FloatingTripService? = null
         fun duck(ms: Long) { instance?.duckNow(ms) }
+
+        /* ★★ [2026-11-29] **일할 때만 띄운다.**
+         *  대표 지적: 재부팅하면 플로팅이 저절로 떠 있었다. 쉬는 날에도, 자는 동안에도.
+         *  floating_on 은 "이 기능을 쓰겠다"는 설정이지 "지금 띄워라"가 아니다.
+         *
+         *  띄우는 자리는 둘이다(대표: "둘 다 가능해야지"):
+         *    ① 출근을 눌렀을 때        → HomeScreen/간편홈의 출근 처리
+         *    ② 운행이 시작됐을 때      → NaviIntentReceiver 가 트립을 만들 때
+         *  권한이 없거나 설정이 꺼져 있으면 아무 일도 하지 않는다 — 조용히 넘어간다. */
+        fun showIfWanted(ctx: Context) {
+            try {
+                val p = ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+                if (!p.getBoolean("floating_on", false)) return
+                if (!android.provider.Settings.canDrawOverlays(ctx)) return
+                ctx.startService(Intent(ctx, FloatingTripService::class.java))
+            } catch (e: Exception) {}
+        }
+
+        /* 퇴근하면 내린다. 설정(floating_on)은 그대로 두므로 다음 출근 때 다시 뜬다. */
+        fun hide(ctx: Context) {
+            try { ctx.stopService(Intent(ctx, FloatingTripService::class.java)) } catch (e: Exception) {}
+        }
     }
 
     private val duckHandler = Handler(Looper.getMainLooper())

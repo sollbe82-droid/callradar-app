@@ -133,11 +133,25 @@ class ScreenCaptureService : Service() {
     // [v29] VirtualDisplay를 근무당 1회만 생성(Android 14 규칙). 이후 캡처는 setSurface로만.
     private fun ensureDisplay() {
         if (vDisplay != null) return
-        val metrics = DisplayMetrics()
+        /* ★★ [2026-11-30 플레이 콘솔 권장조치] "앱에서 더 넓은 화면용으로 지원 중단된 API를 사용합니다"
+         *
+         *  `wm.defaultDisplay.getRealMetrics()` 가 그것이다. API 30 에서 지원 중단됐고,
+         *  폴더블·태블릿·멀티윈도우에서 **틀린 크기**를 돌려준다. 화면 캡처는 크기가
+         *  틀리면 통째로 어긋나므로(요금 숫자 영역이 밀린다) 그냥 경고가 아니라 실제 버그다.
+         *
+         *  대체는 `maximumWindowMetrics` 다. `currentWindowMetrics` 가 아니다 —
+         *  그건 **앱 창** 크기라서 멀티윈도우에서 창만 잡는다. 캡처는 디스플레이 전체가
+         *  필요하므로 maximum 이 맞다. API 29 이하는 기존 경로를 그대로 둔다(minSdk 24). */
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        @Suppress("DEPRECATION")
-        wm.defaultDisplay.getRealMetrics(metrics)
-        capW = metrics.widthPixels; capH = metrics.heightPixels; capDpi = metrics.densityDpi
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val b = wm.maximumWindowMetrics.bounds
+            capW = b.width(); capH = b.height(); capDpi = resources.configuration.densityDpi
+        } else {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.getRealMetrics(metrics)
+            capW = metrics.widthPixels; capH = metrics.heightPixels; capDpi = metrics.densityDpi
+        }
         reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
         reader?.setOnImageAvailableListener({ r -> drainFrame(r) }, handler)
         vDisplay = projection?.createVirtualDisplay(

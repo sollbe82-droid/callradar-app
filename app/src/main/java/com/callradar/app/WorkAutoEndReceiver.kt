@@ -131,10 +131,33 @@ class WorkAutoEndReceiver : BroadcastReceiver() {
         val grossMin = grossMs / 60000L
         val netMin = netMs / 60000L
 
-        // 근무 세션 로그에 자동마감 항목 추가
+        /* ★★ [2026-11-25 대표 제보] "어제 퇴근을 눌렀는데 아직 퇴근을 놓쳤다는 메시지가 있어."
+         *
+         *  원인: 여기서 **그냥 log.put() 으로 쌓기만** 했다. 같은 날에 이미 퇴근 기록이
+         *  있는지 보지 않는다. 퇴근(endShiftNow)은 같은 날 항목을 지우고 새로 쓰는데,
+         *  자동마감이 그 뒤에 울리면 '매출 미상 · 자동 마감' 이 한 줄 더 붙는다.
+         *  기사는 분명히 퇴근을 눌렀는데 목록에는 안 누른 것처럼 남는다.
+         *
+         *  규칙: **퇴근이 이긴다.** 같은 날(KST) 에 사람이 누른 퇴근 기록이 있으면
+         *  자동마감은 적을 말이 없다 — 아무것도 쓰지 않는다.
+         *  자동마감끼리는 같은 날 것을 대체한다(여러 번 울려도 한 줄).
+         *
+         *  ※ 세션 자체를 닫는 일은 그대로 한다. 로그만 안 쌓는다. */
         try {
             val log = try { JSONArray(prefs.getString("work_session_log", "[]")) } catch (e: Exception) { JSONArray() }
-            log.put(JSONObject().apply {
+            val dayOf = { ms: Long -> (ms + 9L * 3600_000L) / 86_400_000L }
+            var humanEnded = false
+            val kept = JSONArray()
+            for (i in 0 until log.length()) {
+                val e0 = log.optJSONObject(i) ?: continue
+                if (dayOf(e0.optLong("end", 0L)) == dayOf(now)) {
+                    if (!e0.optBoolean("autoEnded", false)) { humanEnded = true; kept.put(e0) }
+                    // 같은 날 자동마감 항목은 버린다 → 아래에서 새로 적는다(중복 방지)
+                } else kept.put(e0)
+            }
+            // 사람이 퇴근을 눌렀으면 그 기록이 사실이다. 자동마감은 한 줄도 안 적는다.
+            if (humanEnded) android.util.Log.d("WorkAutoEnd", "같은 날 퇴근 기록 있음 → 자동마감 로그 생략")
+            if (!humanEnded) kept.put(JSONObject().apply {
                 put("end", now); put("grossMin", grossMin); put("netMin", netMin)
                 put("distKm", distKm.toDouble())
                 /* ★ [0원 vs 미상] 2026-10-05
@@ -150,7 +173,7 @@ class WorkAutoEndReceiver : BroadcastReceiver() {
                 if (prefs.getBoolean("autoend_closed_mid_trip", false)) put("closedMidTrip", true)
                 put("autoEnded", true)
             })
-            val trimmed = if (log.length() > 90) JSONArray().also { for (i in log.length() - 90 until log.length()) it.put(log.get(i)) } else log
+            val trimmed = if (kept.length() > 90) JSONArray().also { for (i in kept.length() - 90 until kept.length()) it.put(kept.get(i)) } else kept
             prefs.edit().putString("work_session_log", trimmed.toString()).apply()
         } catch (e: Exception) {}
 

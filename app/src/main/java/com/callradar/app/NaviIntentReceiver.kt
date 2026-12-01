@@ -104,15 +104,45 @@ class NaviIntentReceiver : AccessibilityService() {
     @Volatile private var lastAliveWrite = 0L   // 생존 흔적을 마지막으로 쓴 시각(메모리 캐시)
     @Volatile private var lastTollTripId = -1  // [v57] 통행료 중복기록 방지 — 트립당 1회만
     @Volatile private var lastPromoTripId = -1 // [2026-11-15] 호출료 중복기록 방지 — 트립당 1회만
+    /* ★★ [2026-11-24] 우버 **호출료 콜 배지**를 본 시각. 0 이면 못 봤다는 뜻이다.
+     *  배차 화면이 트립 생성보다 먼저 지나가므로 여기 들고 있다가 트립이 생기면 찍는다.
+     *  10분이 지나면 버린다 — 콜이 취소돼 트립이 안 생긴 경우 다음 콜에 묻어가면 안 된다. */
+    @Volatile private var callFeeBadgeAt = 0L
+    @Volatile private var lastCallFeeFlagTripId = -1   // 트립당 1회만 표시
     // 우버는 통행료를 '미터 요금만 입력' 화면에 띄우고, 그 화면은 종료 신호보다 먼저 지나간다.
     //  본 순간 여기 담아뒀다가 마감할 때 쓴다. 새 운행이 시작되면 0으로 되돌린다.
     @Volatile private var pendingToll = 0
+    @Volatile private var lastTypedScanAt = 0L   // [2026-11-27] 타이핑 중 화면 스캔 간격 제한(2초)
     /** [2026-11-15] 우버 호출료(가맹 콜). 통행료와 **별개**이고 이쪽은 수입이다. */
     @Volatile private var pendingPromo = 0
     @Volatile private var boardedAtSent = false  // [#4 실차율] 탑승 순간 boarded_at 1회 전송했는지(근접 픽업도 실차시간 정확)
     @Volatile private var carryBoardToNextTrip = false  // [R1] 유령트립 마감 후 이어진 새 트립에 탑승상태 이어주기
     @Volatile private var forceNewTripOnNextScan = false // [R1] 새 탑승 감지 → 다음 스캔에서 유령 마감+새 트립(기존 force-end 경로 재사용, 레이스 방지)
     @Volatile private var originRestamped = false    // [정확도] 탑승 순간 출발지를 픽업지점으로 1회 재설정했는지
+    /* ★★ [2026-11-30] 픽업(공차) 구간 — 대표 지적:
+     *  "콜 잡아서 픽업하는 거리 그것도 탐지가 되잖아. 몇 킬로 내에서 콜이 떴고
+     *   몇 킬로 이동을 했는지도 알 수 있는데 왜 이런 것들은 잡질 않는 거야?"
+     *
+     *  우버는 **화면에 숫자로 띄워준다.** 14일 로그 실측(END_SCREEN 안에 섞여 있었다):
+     *    "운행 플래너 / 3분 / 0.7km / 정화님 픽업"
+     *    "운행 플래너 / 0분 / 0km / 郁崴님 픽업"   ← 픽업 지점 도착
+     *  읽고 있었는데 쓰지 않고 버렸다.
+     *
+     *  ★ 최대값을 쓴다. 픽업에 가까워질수록 숫자가 0 으로 줄어든다 —
+     *    마지막 값을 쓰면 전부 0km 가 되고, 배차 순간 값이 '콜이 뜬 거리'다.
+     *    화면 스캔이 매 프레임 오는 게 아니라 배차 직후를 놓칠 수 있으므로
+     *    '처음 본 값'보다 '본 값 중 최대'가 안전하다. */
+    @Volatile private var pickupKmMax = -1.0
+    @Volatile private var pickupMinMax = -1
+    @Volatile private var pickupHintSeen = false   // 「○○님 픽업」을 본 적 있나(= 픽업 가는 중이었다)
+    @Volatile private var pickupTripId = -1        // 어느 트립의 픽업인지(연속배차에서 섞이지 않게)
+    @Volatile private var pickupLogged = 0         // 픽업 화면 로그를 트립당 몇 번 남겼나(최대 3)
+    @Volatile private var pickupGoneLogged = false // PICKUP_GONE 을 이 트립에서 이미 보냈나(1회 제한)
+    @Volatile private var pickupSeenAt = 0L        // 픽업 안내를 마지막으로 본 시각(트립에 인계할 때 신선도 확인)
+
+    /** 콜을 수락한 순간의 위치. origin 을 픽업지점으로 덮어쓰기 **전**의 값. */
+    @Volatile private var callLat = 0.0
+    @Volatile private var callLng = 0.0
     // [#4116 미터기 수정결제] 마감 직후 '최종 확인 금액'이 다르게 뜨면 갱신하기 위해 최근 마감 트립을 잠깐 기억.
     @Volatile private var recentFinalTripId = -1
     @Volatile private var recentFinalFare = 0
@@ -430,6 +460,56 @@ class NaviIntentReceiver : AccessibilityService() {
                         uberTypedAt = 0L; uberTypedTrip = -1; uberTypedFare = 0
                         lastDetectedFare = prev
                         try { finalizeCurrentTrip(prev) } catch (e: Exception) { Log.e(TAG, "이어타기 마감 실패", e) }
+
+                        /* ★★ [2026-11-30] 여기서 새 트립을 **만들지 않는다.**
+                         *
+                         *  한 번 만들게 했다가 로그를 보고 되돌렸다. 기존 경로는 멀쩡했다:
+                         *    11-28 12:19:39  UBER_CARRY (앞손님 5200 마감 → 새손님 9289)
+                         *    11-28 12:19:41  TRIP_START 우버        ← 2초 뒤 스스로 생겼다
+                         *    11-28 12:28:12  TRIP_END #81366 6900원
+                         *
+                         *  여기서 또 만들면 그 2초 사이에 트립이 하나 더 생겨 **중복**이 된다.
+                         *  게다가 그때 보이는 금액(9,289)은 타이핑 중간값이라 금액도 틀린다.
+                         *
+                         *  11/30 에 6,300원이 사라진 건 이 경로 탓이 아니었다 — 그 손님을
+                         *  내려준 뒤 기사가 쉬어서(13:51 → 21:12 공백) 새 콜 화면이 안 왔을 뿐이다.
+                         *  그 빈자리는 전표로 메우는 게 맞다(실제로 그렇게 메웠다).
+                         *
+                         *  대표 지시: "이전 빌드에서 잘 되던 걸 확인하고 교차 검증해."
+                         *  확인했고, 잘 되던 쪽을 그대로 둔다. */
+                        sendDebugLog("UBER_CARRY_WAIT", "새 트립은 기존 경로에 맡긴다 (새손님 ${v}원)")
+                    }
+                    /* ★★ [2026-11-27] **타이핑이 올 때 그 화면을 같이 읽는다.**
+                     *
+                     *  대표 확인: "우버 종료 화면에는 61,000원과 통행료 3,200원이 표기가 되어 있잖아."
+                     *  맞다. 그런데 오늘 공항 운행(#79876)에서 앱은 61,000만 잡고 통행료를 놓쳤다.
+                     *
+                     *  로그가 이유를 보여준다 — 05:28 에 UBER_TYPED 가 두 번(6,100 → 61,000) 찍히고
+                     *  바로 END_SCREEN(홈)이 왔다. **UBER_FINAL 이 한 번도 없다.**
+                     *  즉 요금 화면의 '전체 텍스트'를 읽는 경로가 아예 안 돌았다.
+                     *  타이핑 이벤트(TEXT_CHANGED)는 **그 글자만** 주고 화면을 안 준다.
+                     *  입력하고 확인을 바로 누르면 화면 스캔이 끼어들 틈이 없다.
+                     *
+                     *  그래서 타이핑이 온 **그 자리에서** 창을 읽는다. 통행료가 거기 떠 있으니까.
+                     *  글자마다 오는 이벤트라 2초에 한 번으로 제한한다 — 매 글자 스캔은 배터리를 먹는다. */
+                    if (tNow - lastTypedScanAt > 2000L) {
+                        lastTypedScanAt = tNow
+                        try {
+                            val sl = ArrayList<String>()
+                            fun walk(n: android.view.accessibility.AccessibilityNodeInfo?) {
+                                n ?: return
+                                n.text?.toString()?.trim()?.let { if (it.isNotEmpty()) sl.add(it) }
+                                n.contentDescription?.toString()?.trim()?.let { if (it.isNotEmpty()) sl.add(it) }
+                                for (i in 0 until n.childCount) walk(n.getChild(i))
+                            }
+                            collectRoots(pkg).forEach { walk(it) }
+                            val st = sl.joinToString("\n")
+                            val tv = extractToll(st)
+                            if (tv > 0 && tv != pendingToll) {
+                                pendingToll = tv
+                                sendDebugLog("TOLL_TYPED", "#$lastTripId | 입력 중 화면에서 통행료 ${tv}원")
+                            }
+                        } catch (e: Exception) {}
                     }
                     uberTypedAt = tNow; uberTypedTrip = lastTripId; uberTypedFare = v
                     lastDetectedFare = v
@@ -459,11 +539,12 @@ class NaviIntentReceiver : AccessibilityService() {
                 //  [103] 다른 앱에서 누른 '완료'는 내 트립의 완료가 아니다.
                 if (lastTripId > 0 && screenOwnsTrip(pkg)) {
                     try {
-                        val root = rootInActiveWindow
-                        if (root != null) {
+                        // [2026-11-24] 여기도 창 하나만 봤다. 완료 직후엔 결제 팝업·키보드가 활성 창을 가져간다.
+                        val clickRoots = collectRoots(pkg)
+                        if (clickRoots.isNotEmpty()) {
                             val fareLines = mutableListOf<String>()
                             fun t(n: android.view.accessibility.AccessibilityNodeInfo?) { n ?: return; n.text?.toString()?.trim()?.let { if (it.isNotEmpty()) fareLines.add(it) }; for (i in 0 until n.childCount) t(n.getChild(i)) }
-                            t(root)
+                            clickRoots.forEach { t(it) }
                             // [v99 #12559] 이 경로는 pkg 를 안 넘겨서 우버 하한이 안 걸리고 있었다(수정 반쪽).
                             //  pkg 를 넘기면 isUberFareScreen 허용목록까지 같이 켜져 기존 동작이 바뀌므로,
                             //  하한만 호출부에서 적용한다.
@@ -538,6 +619,38 @@ class NaviIntentReceiver : AccessibilityService() {
      * tripPlatform 이 비어 있으면(구버전 상태 복원 등) 판단할 근거가 없으므로 막지 않는다.
      * 막는 쪽으로 기울면 정상 마감까지 놓쳐 유령트립이 되므로, 확실할 때만 막는다.
      */
+    /* ★★ [2026-11-24] 화면을 **창 하나가 아니라 전부** 읽는다.
+     *
+     *  [증상] 우버 '최종 금액' 줄을 한 번도 못 읽었다 — UBER_FINAL 로그 0건.
+     *   그래서 통행료가 늘 0으로 들어갔다. 11/24 오전 전표 대조에서 그 증거가 나왔다:
+     *   역삼동→금토동(#77399) 미터 16,200원인데 전표는 22,200원. 6,000원이 통행료인데
+     *   앱에는 toll=0 이었다. 반나절 전표 75,100원 중 통행료 6,000 + 호출료 7,500 이 비었다.
+     *
+     *  [원인] rootInActiveWindow 는 **포커스를 가진 창 하나**만 준다.
+     *   요금 입력 화면에서 키보드가 올라오면 활성 창이 **키보드로 넘어간다.**
+     *   그러면 접근성 이벤트는 우버에서 왔는데 읽히는 건 키보드 자판이라, 스캔이 통째로 헛돈다.
+     *   팝업으로 뜨는 배차 콜카드도 같은 이유로 놓친다 — 그것도 별개의 창이다.
+     *
+     *  [고치는 법] windows 를 돌며 **같은 앱의 창을 전부** 모은다.
+     *   매니페스트에 flagRetrieveInteractiveWindows 가 이미 켜져 있었는데 쓰는 곳이 없었다.
+     *   활성 창을 맨 앞에 둬서 기존 순서를 유지한다 — extractFare 가 '라벨 다음 줄'을 보므로
+     *   순서가 바뀌면 금액 판정이 흔들린다. 창이 하나뿐인 평소에는 동작이 예전과 똑같다.
+     */
+    private fun collectRoots(pkg: String?): List<android.view.accessibility.AccessibilityNodeInfo> {
+        val out = ArrayList<android.view.accessibility.AccessibilityNodeInfo>(3)
+        fun ok(r: android.view.accessibility.AccessibilityNodeInfo?): Boolean =
+            r != null && (pkg == null || r.packageName?.toString() == pkg)
+        try { rootInActiveWindow?.let { if (ok(it)) out.add(it) } } catch (e: Exception) {}
+        try {
+            for (w in windows) {
+                val r = try { w.root } catch (e: Exception) { null }
+                if (!ok(r)) continue
+                if (out.none { it == r }) out.add(r!!)
+            }
+        } catch (e: Exception) {}
+        return out
+    }
+
     private fun screenOwnsTrip(pkg: String): Boolean {
         if (lastTripId <= 0 || tripPlatform.isEmpty()) return true
         return (PLATFORM_NAMES[pkg] ?: "") == tripPlatform
@@ -547,7 +660,10 @@ class NaviIntentReceiver : AccessibilityService() {
         if (isProcessingTaxiScreen) return
         isProcessingTaxiScreen = true
         try {
-            val root = rootInActiveWindow ?: return
+            /* [2026-11-24] 활성 창 하나가 아니라 이 앱의 창을 전부 읽는다(위 collectRoots 머리말 참고).
+             *  키보드가 포커스를 가져가면 예전엔 여기서 조용히 헛돌았다. */
+            val roots = collectRoots(pkg)
+            if (roots.isEmpty()) return
             val lines = mutableListOf<String>()
             fun traverse(node: android.view.accessibility.AccessibilityNodeInfo?) {
                 node ?: return
@@ -555,12 +671,71 @@ class NaviIntentReceiver : AccessibilityService() {
                 node.contentDescription?.toString()?.trim()?.let { if (it.isNotEmpty()) lines.add(it) }
                 for (i in 0 until node.childCount) traverse(node.getChild(i))
             }
-            traverse(root)
+            roots.forEach { traverse(it) }
+            // 창이 둘 이상 잡힌 순간이 바로 예전에 놓치던 순간이다. 얼마나 자주인지 보려고 남긴다.
+            if (roots.size > 1) sendDebugLog("MULTI_WINDOW", "$pkg | 창 ${roots.size}개 | 줄 ${lines.size}")
             val allText = lines.joinToString("\n")
             Log.d(TAG, "택시앱($lastPlatform) 화면:\n${allText.take(500)}")
 
+            /* ★★ [2026-11-24] 우버 **호출료 콜 감지** — 배차 순간부터 알 수 있다(대표 녹화 2건으로 확인).
+             *
+             *  배차 화면 배지가 세 가지다:  `✈ 가맹 전용 콜 ✈`  /  `🚨 호출료 콜 🚨`  /  `일반 콜`
+             *  운행 완료 버튼에도 같은 배지가 붙는다(`🏆 가맹 전용 콜 🏆 운행 완료` 등).
+             *
+             *  왜 필요한가 — 호출료는 **요금 입력 화면에 아예 안 나온다.** 우버가 나중에 정산에 얹기 때문이다.
+             *  실측(대표 전표 대조, 11/22~23): 하루 33,000원. 매출의 약 6%가 그렇게 비었다.
+             *
+             *  금액은 그 자리에서 알 수 없으니 **"이 운행엔 호출료가 붙는다"는 사실만** 표시해 두고,
+             *  퇴근할 때 비어 있는 것만 모아 기사에게 묻는다.
+             *  ※ 금액을 추측하지 않는다. 11/17 에 추측 규칙(FARE_TYPING_CUT)이 139,800원을 지웠다.
+             *    그때 배운 것 — **모르면 비워두고 묻는다. 채워 넣지 않는다.**
+             *
+             *  이모지는 기기·버전마다 달라질 수 있어 글자('호출료 콜')로만 본다. */
+            if (pkg == UBER) {
+                if (allText.contains("호출료 콜")) {
+                    callFeeBadgeAt = System.currentTimeMillis()
+                } else if (allText.contains("일반 콜") || allText.contains("가맹 전용 콜")) {
+                    // 다른 배지가 보였다 = 이 콜엔 호출료가 없다. 들고 있던 표시를 버린다.
+                    callFeeBadgeAt = 0L
+                }
+                val badgeFresh = callFeeBadgeAt > 0L && System.currentTimeMillis() - callFeeBadgeAt < 10 * 60_000L
+                if (badgeFresh && lastTripId > 0 && lastCallFeeFlagTripId != lastTripId
+                    && lastPromoTripId != lastTripId && screenOwnsTrip(pkg)) {
+                    lastCallFeeFlagTripId = lastTripId
+                    callFeeBadgeAt = 0L
+                    sendDebugLog("CALLFEE_BADGE", "#$lastTripId | 호출료 콜 배지 → 입력 대기 표시")
+                    putTripPromoPending(lastTripId)
+                    notifyCallFeePending()
+                }
+            }
+
             // [v53] 화면주소 파싱 제거 — 가맹 화면 라벨('출발/도착')을 POI로 오긁는 회귀(#101).
             //   주소는 전부 GPS 역지오코딩(탑승·완료 순간)만 사용한다. extractScreenAddress는 더 이상 호출하지 않음.
+
+            /* ★★ [2026-11-26] **콜카드(수락 전 호출 알림) 집계.**
+             *
+             *  대표 제보(11/25 21:54): 이천 부발읍에서 서울 자양3동행 티머니GO 콜이 떴는데
+             *  운행 중이라 못 받았다. 그 사실은 지금 어디에도 안 남는다.
+             *  레이더는 운행 기록으로 수요를 역산하므로 **잡은 콜만** 본다 —
+             *  시외에서 "기다릴까 빈차로 갈까"를 가르는 정보가 통째로 비어 있다.
+             *
+             *  ★★★ 대표 지시: **"운행으로 잡히면 안 되는 거야."** 세 겹으로 막는다.
+             *   ① 여기는 트립을 만드는 코드보다 **위**다. 판정되면 그 자리에서 return —
+             *      아래 isActiveCallScreen·createNewTripWithGps 에 **도달하지 않는다.**
+             *   ② 판정 조건이 '수락 버튼 + 거절 버튼' 둘 다다. 운행 중 화면엔 '거절'이 없다.
+             *   ③ 이 경로는 lastTripId·passengerBoarded 등 트립 상태를 **한 글자도 안 건드린다.**
+             *      서버로도 trips 와 무관한 엔드포인트(/api/callcard)로만 나간다.
+             *
+             *  [보내는 것] 출발 동 · 도착 동 · 플랫폼. 그게 전부다.
+             *  건물·문 이름("SK하이닉스 본사 행복3문")은 **보내지 않는다** — 남의 손님 정보다.
+             *  화면 원문도, user_id 도 안 보낸다. 서버는 동 단위 카운터만 올린다. */
+            run {
+                val flat = allText.replace(" ", "")
+                if (flat.contains("콜수락") && flat.contains("거절")) {
+                    try { collectCallCard(pkg, lines) } catch (e: Exception) {}
+                    return   // ← 트립 로직으로 내려가지 않는다
+                }
+            }
 
             // [티머니 취소] 승객 신고 사유 창 감지 — 창 자체는 취소가 아니고, [신고] 클릭의 근거로만 쓴다.
             if (allText.contains("승객 신고 사유") || allText.contains("승객 없음") ||
@@ -626,6 +801,24 @@ class NaviIntentReceiver : AccessibilityService() {
             if (pkg == UBER && !allText.contains("수금") && !allText.contains("콜 완료")
                 && (allText.contains("미터 요금만 입력") || allText.contains("확인하고 계속하기"))) {
                 var meterFare = 0
+                /* ★★ [2026-11-26] **'최종 금액' 줄을 미터요금 후보에서 뺀다.**
+                 *
+                 *  11/26 전표 대조에서 드러났다 — #79138 대치동→고매동(용인):
+                 *    미터기 39,600원인데 앱은 **41,800원**으로 기록했다. 2,200원이 더 붙었다.
+                 *
+                 *  원인은 **어제 내가 고친 것의 뒷면**이다. windows 수정으로 '최종 금액' 줄이
+                 *  처음 읽히기 시작했는데(그 전엔 UBER_FINAL 이 0건이었다), 아래 미터요금 고르기가
+                 *  라벨 뒤 금액 중 **최댓값**을 쓴다. 최종 금액(미터+통행료)이 미터보다 크니
+                 *  그게 미터요금 자리로 들어갔다. 그러면 uberFinal == meterFare 가 되어
+                 *  아래 UBER_SPLIT 이 차액 0 으로 보고 통행료를 못 가른다.
+                 *
+                 *  결과: 총액은 맞지만 **통행료가 매출에 섞여** 경비로 안 잡히고,
+                 *  전표(카드 결제 39,600만 찍힘)보다 앱이 커 보인다.
+                 *
+                 *  고치는 법: '최종 금액' 라벨 **바로 다음 줄**은 미터 후보에서 건너뛴다.
+                 *  통행료가 없어 미터=최종인 운행은 그 줄을 빼도 미터 입력칸 값이 남아 그대로 잡힌다. */
+                val finalLabelIdx = lines.indexOfFirst { it.contains("최종 금액") || it.contains("최종금액") }
+                val skipIdx = if (finalLabelIdx >= 0) finalLabelIdx + 1 else -1
                 val labelIdx = lines.indexOfFirst { it.contains("미터 요금만 입력") }
                 if (labelIdx >= 0) {
                     for (j in (labelIdx + 1) until lines.size) {
@@ -637,6 +830,7 @@ class NaviIntentReceiver : AccessibilityService() {
                         //  → "매 프레임 덮어쓰니 마지막엔 맞아진다"는 전제가 성립하지 않는다(다이얼로그가 닫히며 이벤트 끊김).
                         //  미터요금은 기본요금(전국 3,800~4,800)보다 낮을 수 없으므로 3000 미만은 중간값으로 본다.
                         //  (v100: 그 복구 경로는 누적값을 긁어 요금을 덮어써서 제거했다 — 유저 592 제보.)
+                        if (j == skipIdx) continue   // [2026-11-26] 최종 금액 줄은 미터가 아니다
                         if (v in 3000..500000 && v > meterFare) meterFare = v  // 최댓값 = 미터요금(통행료보다 큼)
                     }
                 }
@@ -708,6 +902,21 @@ class NaviIntentReceiver : AccessibilityService() {
                         how = "통행료=$gap"
                     }
                     sendDebugLog("UBER_SPLIT", "#$lastTripId | 미터=$meterFare 최종=$uberFinal 차액=$gap | $how")
+                } else if (meterFare > 0) {
+                    /* ★★ [2026-11-30 대표 실측] 예약콜 10,000원이 통째로 빠졌다.
+                     *  전표 13:36 은 18,500원인데 앱은 8,500원만 기록했다(#82668).
+                     *  대표: "오후 1시 20분에 탄 그 우버콜은 예약콜이야. 예약콜은 10,000원이 더 높거든."
+                     *
+                     *  차액을 가르는 로직은 **이미 있고 10,000원도 알고 있다**(위 ② 호출료콜 분기).
+                     *  그런데 UBER_SPLIT 로그가 한 줄도 없다 = `uberFinal > meterFare` 가 거짓이었다.
+                     *  즉 최종 금액을 **아예 못 읽었다**. 예약콜은 그 화면이 다를 수 있다.
+                     *
+                     *  여태 이 경우 로그가 하나도 안 남아서, 전표를 맞춰보기 전까지 아무도 몰랐다.
+                     *  못 읽었다는 사실 자체를 남긴다 — 다음 예약콜에서 화면 문구가 드러난다.
+                     *  (11/17 의 0원 두 건도 로그가 있어서 하루 만에 잡았다.) */
+                    sendDebugLog("UBER_NOFINAL",
+                        "#$lastTripId | 미터=$meterFare 최종=$uberFinal | 차액 못 냄" +
+                        (if (isScreenProbeAccount()) "\n" + allText.take(200) else ""))
                 }
                 /* [진단] 우버 미터 입력화면인데 금액이 0. 화면 문구가 바뀌면 여기부터 조용해진다.
                  *  11/17 의 0원 두 건도 이 계열이었다 — 로그가 있어서 원인을 하루 만에 잡았다. */
@@ -715,6 +924,40 @@ class NaviIntentReceiver : AccessibilityService() {
                     sendDebugLog("FARE_MISS", "우버 미터화면인데 0원 | " + allText.take(140))
                 }
                 if (meterFare > 0) {
+                    /* ★★ [2026-11-25 전표 대조] **이어타기가 또 뭉쳤다.** 24,800원이 날아갔다.
+                     *
+                     *  11/25 로그 그대로:
+                     *    10:14  UBER_TYPED  #78144 | 16,800원      ← 앞 손님
+                     *    10:27  FARE_CACHE  #78144 | 6,400원       ← 새 손님 (타이핑 이벤트 없음)
+                     *    저장    #78144 = 6,400원
+                     *  전표에는 10:15 21,800원 과 10:27 9,400원 **두 건**이 찍혀 있었다.
+                     *
+                     *  왜 11/22 에 넣은 UBER_CARRY 가 못 잡았나: 그건 **타이핑 이벤트**(TEXT_CHANGED)
+                     *  에만 걸려 있다. 다음 손님 요금이 타이핑으로 안 들어오면 — 자동결제거나
+                     *  우버가 채워주면 — 비교할 기회 자체가 안 온다. 실제로 10:27 엔 UBER_TYPED 가 없다.
+                     *
+                     *  그래서 **미터 화면을 읽는 이 자리에서도** 같은 판정을 한다. 여기는 타이핑과 무관하다.
+                     *
+                     *  [분리하지 않고 합친다]
+                     *  앞 손님을 따로 마감하고 새 트립을 만들면 출발지가 '내린 자리'가 되어 궤적이 틀어지고,
+                     *  트립 생성이 비동기라 마감과 겹치는 순간이 생긴다. 그 위험을 지지 않는다.
+                     *  대표 기준이 분명하다 — "어차피 매출은 총매출만 딱 맞으면 돼, 전표랑."
+                     *  서버 전표 판독도 같은 원칙으로 돌아간다("틀린 분해보다 합계가 낫다").
+                     *  그래서 두 손님 요금을 **더해서** 한 건으로 남기고, 합쳤다는 사실을 로그로 남긴다.
+                     *  전표를 찍으면 두 줄로 다시 갈린다. */
+                    run {
+                        val tNow2 = System.currentTimeMillis()
+                        if (uberTypedTrip == lastTripId && lastTripId > 0 &&
+                            uberTypedAt > 0L && uberTypedFare in 3000..500000 &&
+                            meterFare != uberTypedFare && tNow2 - uberTypedAt >= 60_000L) {
+                            val merged = uberTypedFare + meterFare
+                            sendDebugLog("UBER_CARRY_SUM",
+                                "#$lastTripId | 앞손님 ${uberTypedFare} + 새손님 ${meterFare} = ${merged}원 " +
+                                "(${(tNow2 - uberTypedAt) / 60000}분 간격 · 타이핑 없이 바뀜)")
+                            meterFare = merged
+                            uberTypedAt = 0L; uberTypedTrip = -1; uberTypedFare = 0
+                        }
+                    }
                     lastDetectedFare = meterFare
                     // [우버0원수정] 요금을 '본 순간' 서버 트립에 바로 기록 → 완료 감지가 어긋나도 요금 유실 안 됨.
                     //   (finalize는 fare>0일 때만 덮으므로 이 값이 0으로 지워지지 않는다.)
@@ -848,7 +1091,31 @@ class NaviIntentReceiver : AccessibilityService() {
                 extractFare(lines, pkg) <= 0) {
                 sendDebugLog("DIRECT_NOFARE", "#$lastTripId | ${lastTaxiPlatform} | " + allText.take(120))
             }
-            if (isCompletionSignal) {
+            /* ★★ [2026-11-29] **조회 화면을 종료 화면으로 보지 않는다.**
+             *
+             *  실측 11/29 15:14 — 대표가 우버 '수입 활동'(지난 운행 내역)을 열었다:
+             *    END_SCREEN | 뒤로 / 수입 활동 / 날짜 선택기 / 필터 / 11/23 ~ 11/28 / 간단히 /
+             *                ₩13,129 / 일반 콜 · 15분 18초 / ₩13,712 / ...
+             *    TRIP_END   | #82027 | 58156원     ← 목록의 금액을 긁어 마감
+             *    TRIP_START | #82045              ← 바로 새 운행
+             *  운행 하나가 둘로 쪼개졌고, 앞쪽에 **58,156원이라는 없는 금액**이 박혔다
+             *  (목록에 깔린 ₩13,129·₩13,712 … 를 합친 값이다).
+             *  전표에는 그 운행이 56,500원 한 줄뿐이었다.
+             *
+             *  내역·명세서·수입 화면에는 금액이 잔뜩 깔려 있어서, 종료로 오인하면
+             *  **반드시** 엉뚱한 금액이 들어간다. 그래서 이 화면들은 먼저 걸러낸다.
+             *  홈 화면과 헷갈리지 않게 '날짜 선택기'·'필터'·기간 표시처럼
+             *  **조회 화면에만 있는 것**으로 가린다(홈에도 '수입 동향'·'운행 명세서'는 있다). */
+            val isBrowsingScreen = run {
+                val f = allText.replace(" ", "")
+                f.contains("날짜선택기") ||
+                (f.contains("수입활동") && (f.contains("필터") || f.contains("간단히"))) ||
+                Regex("\\d{1,2}/\\d{1,2}~\\d{1,2}/\\d{1,2}").containsMatchIn(f)
+            }
+            if (isCompletionSignal && isBrowsingScreen) {
+                sendDebugLog("END_SKIP_BROWSE", "#$lastTripId | 조회 화면이라 마감하지 않음 | " + allText.take(90))
+            }
+            if (isCompletionSignal && !isBrowsingScreen) {
                 if (lastTripId > 0) {
                     val fare = extractFare(lines, pkg)
                     // [로그정확도] 완료화면(우버 라이더평가 등)엔 금액이 안 떠서 fare=0이 되지만
@@ -857,6 +1124,35 @@ class NaviIntentReceiver : AccessibilityService() {
                     Log.d(TAG, "✅ 운행 종료 신호 ($lastPlatform), 마감 (요금: ${loggedFare}원)")
                     sendDebugLog("TRIP_END", "#$lastTripId | ${loggedFare}원")
                     sendDebugLog("END_SCREEN", allText.take(300))
+                    if (lastTripId > 0 && tollSaidZero(allText, pkg)) tollZeroTripId = lastTripId
+                    /* ★★ [2026-11-28] 결제수단을 **화면이 말해준다.**
+                     *  대표 지적: "우버 직접결제랑 현금결제는 입력은 하나라 구분이 안 된다."
+                     *  맞다. 여태 둘 다 payment_type='auto' 로 들어갔고, 그래서 현금이
+                     *  회사 정산 매출(카드분)에 섞여 들어갔다.
+                     *
+                     *  실측(14일 로그): 두 문구가 **한 번도 같이 나오지 않는다**(겹침 0건).
+                     *    · '수금'      → 기사가 직접 받는다  (6건)  "뒤로 / 수금 / 승객 성함: ○○ / ₩6,000"
+                     *    · '자동 결제' → 우버가 결제한다    (12건) "미터 요금만 입력 / … / 자동 결제 / …"
+                     *
+                     *  ★ 다만 '수금'을 현금으로 단정하지 않는다.
+                     *    11/28 12:26 '수금 ₩4,900' 은 전표 **신용카드** 섹션에 찍혔다 —
+                     *    기사가 미터기 카드로 받은 것이다. '수금'은 "직접 받으세요"일 뿐
+                     *    현금인지 카드인지는 말하지 않는다. 그래서 'direct'(직접 수령)로만 표시하고,
+                     *    현금/카드 확정은 **전표가 한다**(섹션이 곧 결제수단이다).
+                     *    모르는 걸 아는 척하지 않는 게 이 앱의 규칙이다. */
+                    run {
+                        val flat = allText.replace(" ", "")
+                        val pay = when {
+                            flat.contains("자동결제") -> "auto"
+                            flat.contains("수금")     -> "direct"
+                            else -> ""
+                        }
+                        if (pay.isNotBlank() && lastTripId > 0 && lastPayTripId != lastTripId) {
+                            lastPayTripId = lastTripId
+                            sendDebugLog("PAY_SEEN", "#$lastTripId | $pay")
+                            putTripPayment(lastTripId, pay)
+                        }
+                    }
                     // 통행료는 기사가 대신 낸 돈이라 매출이 아니다. 운행 기록에 별도로 붙여둔다.
                     //  (매출은 미터요금만. 지출 장부 반영은 서버가 처리한다)
                     //  종료 화면에 없으면 앞선 요금입력 화면에서 봐둔 값을 쓴다.
@@ -888,6 +1184,258 @@ class NaviIntentReceiver : AccessibilityService() {
                     && !allText.contains("자동배차") && !allText.contains("목적지 부스터") && !allText.contains("자동노출")   // [#7-2] 가맹 자동배차 콜카드(목적지부스터/자동노출) 오탐 제외
             }
 
+            /* ★★ [2026-11-30] 픽업 구간 처리는 **isActiveCallScreen 가드 앞**에 둔다.
+             *
+             *  처음에 가드 뒤에 뒀다가 올리기 직전에 잡았다 — 거기서는 한 줄도 안 돈다.
+             *  우버의 '활성 콜 화면' 조건은 `탑승 완료 / 승객 탑승 / 운행 시작 / 요금 입력하기` 인데,
+             *  픽업 가는 중 화면에는 그 중 **아무것도 없다**. 영상으로 확인한 실제 문구는
+             *  "🏆 가맹 전용 콜 🏆 시작" 과 "○○님 픽업" 이다. 그래서 픽업 화면은 통째로
+             *  "콜 화면 아님 → 무시" 로 빠진다. 컴파일이 된다고 도는 게 아니다.
+             *
+             *  여기서 하는 일은 **읽기와 보관뿐**이라 가드 앞에 둬도 안전하다. */
+            /* ★★ [2026-11-30] 우버 픽업 구간. 두 가지를 여기서 한다.
+             *
+             *  ① 픽업까지 거리·시간을 화면에서 읽는다 (우버가 숫자로 띄워준다)
+             *  ② 「○○님 픽업」이 **사라지면** 탑승으로 보고 출발지를 픽업지점으로 확정한다
+             *
+             *  ②가 왜 이 모양인가. 우버는 여태 **출발지가 콜 수락 지점에 그대로 남아 있었다.**
+             *  위 블록이 '탑승 완료'를 보면 재설정하게 되어 있지만, 트립을 만들 때
+             *  `if (lastPlatform == UBER) passengerBoarded = true` 가 먼저 돌아서
+             *  `!passengerBoarded` 조건이 **절대 참이 안 됐다** — 죽은 코드였다.
+             *  실측이 뒷받침한다: 14일 BOARDING 로그 8건이 전부 카카오T, 우버는 0건.
+             *  그래서 우버 운행의 출발지는 픽업 거리만큼 틀려 있었고, 그 origin 을
+             *  귀로·레이더·핫존이 다 쓰고 있었다(플랫폼마다 뜻이 달랐다).
+             *
+             *  ★ 그래서 **출발지는 건드리지 않기로 했다**(아래 분기 주석 참고).
+             *    미리받기에서 앞 운행의 출발지를 도착지로 덮어쓰는 길이 열려 있었다.
+             *    여기서 하는 일은 픽업 거리를 읽어 두는 것과 로그를 남기는 것뿐이다.
+             *    기존 동작은 한 줄도 바뀌지 않는다 — 순수 추가다. */
+            /* ★★ [2026-11-30 대표 정리] "콜 잡고 고객이 탑승할 때, 즉 귀로 지점을 잡기 위해
+             *  넣은 것을 **별도로** 잘 작동되게 해야 하는 거야. 우버·카카오·티머니.
+             *  지금까진 이 기능이 있다고 생각했는데 없어서 넣은 거잖아."
+             *
+             *  맞다. 그리고 지금 3사의 사정이 다르다:
+             *    카카오T·티머니고 — '손님 탑승' **클릭**을 잡아 출발지를 픽업 지점으로 고친다(작동 중)
+             *    우버          — 누를 버튼이 없어 **아무것도 안 한다**. 출발지가 콜 수락 지점에 남는다
+             *
+             *  우버를 고치려면 '픽업이 끝난 순간'을 알아야 하는데, 그걸 추측으로 정하면
+             *  미리받기에서 **앞 운행의 출발지를 도착지로 덮어쓴다**(오늘 그 길을 만들었다가 뺐다).
+             *  그래서 이번 빌드에서는 **관측만** 한다 — 화면과 시각과 트립 유무를 기록해서,
+             *  '픽업 안내가 트립 생성 전에 뜨는가 후에 뜨는가'를 내일 데이터로 가린다.
+             *  대표 설명("우버는 콜 잡으면 녹색, 손님 태우면 빨강")대로라면 트립은 탑승 때 생기고,
+             *  그러면 픽업 안내는 트립 **전에** 보여야 한다. 사실이면 지금 코드가 보는 조건
+             *  (lastTripId > 0)이 애초에 틀린 것이다 — 그것부터 확인한다.
+             *
+             *  ★ 여기서는 **아무 동작도 바꾸지 않는다.** 읽고, 기억하고, 로그만 남긴다. */
+            /* ★★ [2026-12-01 대표 확인] "오전에 우버 테스트했어. 미션 잡혔나 봐봐."
+             *  → 안 잡혔다. 보는 **타이밍**이 틀렸다.
+             *
+             *  퀘스트 파싱이 '운행 종료 신호' 블록 안에만 있었다. 그런데 오늘 END_SCREEN 로그에는
+             *  '운행 리스트 / 수입 동향 / 기본 설정'만 있고 **'퀘스트'라는 글자가 없다.**
+             *  퀘스트 카드는 홈이나 픽업 화면에 뜬다 — 실제로 "2 | 3 / 피크 타임 퀘스트"는
+             *  픽업 화면에서 보였고, 그것도 내가 어제 넣은 픽업 로그에 **우연히 섞여** 남았다.
+             *  (어제 픽업 코드가 isActiveCallScreen 뒤에 있어 한 줄도 안 돌던 것과 같은 실수다.)
+             *
+             *  그래서 종료 블록에서 꺼내 **우버 화면이면 언제든** 보게 한다.
+             *  읽기만 한다 — 아직 기록하지 않는다. 퀘스트마다 조건이 달라서
+             *  (주말 15/20/25/30회, 평일 오전 3/4/5회, '서울에서 시작' 같은 단서)
+             *  우리가 횟수를 세면 반드시 어긋난다. 우버가 말하는 숫자를 며칠 받아 적고 올린다. */
+            /* ★★ [2026-12-01 대표 요청] **우버 수입 화면에서 퀘스트(미션) 보상을 읽는다.**
+             *
+             *  여태 퀘스트는 **전표를 넣어야만** 들어왔다(과거 3건 40,000원이 전부 그 경로다).
+             *  오늘도 우버에선 완료됐는데(1회 ₩1,500 + 3회 ₩3,000) 앱엔 한 푼도 없었다.
+             *
+             *  수입 화면 실물:
+             *    "12월 1일 화"
+             *    "₩3,000" / "퀘스트" / "오전 9:01"
+             *    "₩3,000.00" / "3회 운행 퀘스트 · 3회 중 3회의 운행 완료"
+             *  날짜·시각·금액·완료 여부가 한 자리에 다 있다.
+             *
+             *  ★ 완료된 것만 받는다. "3회 중 3회" 처럼 **채운 것**만 보상이고,
+             *    "2 | 3" 같은 진행도는 아직 돈이 아니다.
+             *  ★ 금액은 **되돌리지 않는다.** 퀘스트는 공제가 없다 — 화면이 ₩3,000 / ₩3,000.00 로
+             *    소수점까지 같다. 미터 요금만 2.75% 떼고(6,000→5,835) 호출료·퀘스트는 전액이다.
+             *    여기서 ÷0.9725 를 하면 없는 돈을 만든다.
+             *  ★ 어느 운행에 붙일지는 **서버가 정한다**(시각에 가장 가까운 그날 운행).
+             *    같은 화면이 몇 번이고 다시 그려지므로 서버가 중복도 걸러낸다. */
+            if (pkg == UBER) try {
+                val lines = allText.split("\n")
+                /* 날짜 헤더("12월 1일 화")를 먼저 찾아둔다. 없으면 오늘로 본다. */
+                var qDate = ""
+                for (ln in lines) {
+                    val dm = Regex("""(\d{1,2})월\s*(\d{1,2})일""").find(ln)
+                    if (dm != null) {
+                        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Seoul"))
+                        val mo = dm.groupValues[1].toInt(); val dd = dm.groupValues[2].toInt()
+                        var yr = cal.get(java.util.Calendar.YEAR)
+                        // 12월 화면을 1월에 보면 작년이다 — 달이 미래면 한 해 뺀다.
+                        if (mo > cal.get(java.util.Calendar.MONTH) + 1 + 1) yr -= 1
+                        qDate = String.format("%04d-%02d-%02d", yr, mo, dd)
+                        break
+                    }
+                }
+                for (i in lines.indices) {
+                    val done = Regex("""(\d{1,2})회\s*중\s*(\d{1,2})회의?\s*운행\s*완료""").find(lines[i]) ?: continue
+                    val cur = done.groupValues[1].toIntOrNull() ?: 0
+                    val goal = done.groupValues[2].toIntOrNull() ?: 0
+                    if (cur <= 0 || cur != goal) continue      // 채운 것만 보상이다
+                    /* 금액은 바로 앞 줄에 "₩3,000.00" 꼴로 있다. 없으면 두 줄 앞까지 본다. */
+                    var amt = 0
+                    for (back in 1..2) {
+                        val cand = lines.getOrNull(i - back) ?: continue
+                        val am = Regex("""₩\s*([0-9,]{3,9})""").find(cand) ?: continue
+                        amt = am.groupValues[1].replace(",", "").toIntOrNull() ?: 0
+                        if (amt > 0) break
+                    }
+                    if (amt !in 500..500000) continue
+                    /* 시각: 금액 줄 앞뒤에서 "오전 9:01" 을 찾는다. */
+                    var hhmm = ""
+                    for (off in -3..3) {
+                        val cand = lines.getOrNull(i + off) ?: continue
+                        val tm = Regex("""오(전|후)\s*(\d{1,2}):(\d{2})""").find(cand) ?: continue
+                        var hh = tm.groupValues[2].toInt()
+                        if (tm.groupValues[1] == "후" && hh < 12) hh += 12
+                        if (tm.groupValues[1] == "전" && hh == 12) hh = 0
+                        hhmm = String.format("%02d:%02d", hh, tm.groupValues[3].toInt()); break
+                    }
+                    if (hhmm.isBlank() || qDate.isBlank()) continue
+                    val title = Regex("""(\d{1,2}회\s*운행\s*퀘스트)""").find(lines[i])?.groupValues?.get(1)?.replace(" ", "")
+                        ?: "퀘스트보상"
+                    val key = "$qDate/$hhmm/$amt"
+                    if (!questRewardSent.add(key)) continue
+                    sendDebugLog("QUEST_REWARD", "$qDate $hhmm | ₩$amt | $title | $cur/$goal 완료")
+                    postQuestReward(qDate, hhmm, amt, title)
+                }
+            } catch (e: Exception) {}
+
+            /* ★★ [2026-12-01] **우버 예약콜(Uber Reserve) 추가요금을 배차 때 읽는다.**
+             *
+             *  대표 실물 화면(내일 07:40 평창동 → 인천공항 T2 예약):
+             *    "예약 요청"
+             *    "미터기 요금 + ₩9,725, Uber Taxi Airport"
+             *    "2026. 12. 2., 오전 7:40"
+             *    "62.5km • 67분"
+             *
+             *  여태 이 돈을 **운행이 끝난 뒤** 최종금액에서 역산하려 했고, 그래서 놓쳤다
+             *  (11/30 전표 18,500원 = 미터 8,500 + 예약 10,000 중 10,000원이 통째로 비었다).
+             *  받는 순간 화면이 금액을 그대로 말해주는데 읽지 않고 있었다.
+             *
+             *  ★★ **출처마다 기준이 다르다.** 대표 정리:
+             *     "우버는 세금 빠진 금액이 표기되나, 미터기 매출에는 안 빠진 금액이 표기돼."
+             *
+             *       우버 앱 화면  →  세금 뺀 금액   ₩9,725
+             *       미터기 전표   →  세금 안 뺀 금액 ₩10,000   ← **우리 매출 기준은 이쪽**
+             *
+             *     9,725 / 10,000 = 0.9725 (2.75% 공제).
+             *     미터 요금은 기사가 미터기를 보고 직접 입력하므로 원래 공제 전이다.
+             *     **우버가 주는 돈(예약·호출료)만** 화면값이 공제 후다 — 그것만 되돌리면 된다.
+             *
+             *     그래서 `gap == 3000 || 5000 || 10000` 으로 호출료를 맞추던 기존 방식도
+             *     의심해야 한다. 화면에는 2,918 / 4,863 / 9,725 로 떴을 수 있고,
+             *     그러면 그 분기는 애초에 걸릴 수가 없다. (확인 대상)
+             *
+             *  ★ 다만 공제율을 고정값으로 박지 않는다. 우버가 수수료를 바꾸면 조용히 틀어지고,
+             *    그런 건 전표를 맞춰보기 전까지 아무도 모른다. 1,000원 단위 환원도 추측이다.
+             *    그래서 지금은 **읽고 로그만 남긴다** — 화면값과 두 가지 환원값을 같이 적어두고,
+             *    내일 그 운행이 실제로 얼마로 들어오는지 전표로 확인한 뒤에 기록을 붙인다.
+             *    예약은 오늘 받고 운행은 내일이라, 짝짓는 단서(시각·목적지)도 그때 확인해야 한다. */
+            if (pkg == UBER) try {
+                val rm = Regex("""미터기\s*요금\s*\+\s*₩\s*([0-9,]{3,9})""").find(allText)
+                if (rm != null) {
+                    val net = rm.groupValues[1].replace(",", "").toIntOrNull() ?: 0
+                    if (net in 500..200000) {
+                        val byRate = Math.round(net / 0.9725).toInt()          // 2.75% 공제 역산
+                        val byUnit = Math.round(net / 1000.0).toInt() * 1000    // 1,000원 단위 환원
+                        val whenTxt = Regex("""(\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.,?\s*오[전후]\s*\d{1,2}:\d{2})""")
+                            .find(allText)?.groupValues?.get(1) ?: ""
+                        val distTxt = Regex("""([0-9.]{1,6})\s*km\s*•\s*(\d{1,3})\s*분""").find(allText)?.value ?: ""
+                        val key = "$net/$whenTxt"
+                        if (key != lastReserveKey) {
+                            lastReserveKey = key
+                            sendDebugLog("UBER_RESERVE",
+                                "화면 ₩$net | 공제역산 ₩$byRate | 천원환원 ₩$byUnit" +
+                                (if (whenTxt.isNotBlank()) " | $whenTxt" else "") +
+                                (if (distTxt.isNotBlank()) " | $distTxt" else ""))
+                        }
+                    }
+                }
+            } catch (e: Exception) {}
+
+            if (pkg == UBER) try {
+                val qm = Regex("""(\d{1,3})\s*\|\s*(\d{1,3})""").find(allText)
+                if (qm != null && allText.contains("퀘스트")) {
+                    val cur = qm.groupValues[1].toIntOrNull() ?: -1
+                    val goal = qm.groupValues[2].toIntOrNull() ?: -1
+                    if (cur in 0..999 && goal in 1..999 && cur <= goal) {
+                        val reward = Regex("""₩\s*([0-9,]{3,9})""").find(allText)?.groupValues?.get(1) ?: ""
+                        val more = Regex("""(\d{1,2})회\s*더""").find(allText)?.groupValues?.get(1) ?: ""
+                        /* 퀘스트 이름도 받아 적는다 — '피크 타임 퀘스트'처럼 종류가 여럿이고,
+                         *  보상 조건이 이름마다 다르다. 이름 없이 숫자만 모으면 나중에 못 가른다. */
+                        val qname = Regex("""([^\n]{0,12}퀘스트)""").find(allText)?.groupValues?.get(1)?.trim() ?: "퀘스트"
+                        val key = "$cur/$goal/$reward/$qname"
+                        if (key != lastQuestKey) {
+                            lastQuestKey = key
+                            sendDebugLog("QUEST_SEEN",
+                                "우버 | $qname | $cur/$goal" +
+                                (if (more.isNotBlank()) " | ${more}회 더" else "") +
+                                (if (reward.isNotBlank()) " | ₩$reward" else "") +
+                                (if (cur == goal) " | 달성" else ""))
+                        }
+                    }
+                }
+            } catch (e: Exception) {}
+
+            run {
+                val pickupHint = allText.contains("님 픽업") ||      // 우버
+                    allText.contains("픽업하러") || allText.contains("손님에게")   // 카카오·티머니 추정(확인 대상)
+                if (pickupHint) {
+                    /* ★ 트립이 바뀌면 거리도 함께 버린다.
+                     *  안 버리면 앞 콜 5.0km 뒤에 3.0km 콜이 와도 `3.0 > 5.0` 이 거짓이라
+                     *  **앞 콜 거리가 그대로 남는다.** 최대값을 쓰는 방식의 함정이다. */
+                    if (pickupTripId != lastTripId) {
+                        pickupTripId = lastTripId; pickupLogged = 0
+                        pickupKmMax = -1.0; pickupMinMax = -1; pickupGoneLogged = false
+                    }
+                    val eta = parsePickupEta(allText)
+                    if (eta != null && eta.second > pickupKmMax) { pickupKmMax = eta.second; pickupMinMax = eta.first }
+                    pickupHintSeen = true; pickupSeenAt = System.currentTimeMillis()
+                    if (pickupLogged < 2) {
+                        pickupLogged++
+                        /* ★★ [2026-12-01] **화면 원문은 문구 조사용 계정에서만 보낸다.**
+                         *
+                         *  대표 제안: "빌드 올리고 다른 유저한테 데이터를 긁어모으는 건 어때?"
+                         *  맞는 방향이다 — 혼자 하루 8건 vs 70명이 하루 수백 건이다.
+                         *  다만 이 로그는 화면 글자 300자를 서버로 보낸다. 승객 이름은 지웠지만
+                         *  도로명·주소가 그대로 들어가고, 70명이면 하루 수백 건이 쌓인다.
+                         *  2026-11-08 에 이 표로 남의 카톡 대화가 들어온 사고가 있었다 —
+                         *  같은 길을 70명 규모로 열 수는 없다.
+                         *
+                         *  숫자(거리·분·트립유무)는 전원에게서 모은다. 그건 개인을 가리키지 않고,
+                         *  픽업 거리 분포를 내는 데 필요한 전부다.
+                         *  화면 원문은 내가 문구를 맞출 때만 필요하고 폰 하나면 충분하다. */
+                        val head = "$lastPlatform | 트립=${if (lastTripId > 0) "#$lastTripId" else "없음"} | " +
+                                   "${pickupKmMax}km ${pickupMinMax}분"
+                        if (isScreenProbeAccount()) {
+                            val masked = allText
+                                .replace(Regex("""[^\n]{1,24}님\s*픽업"""), "○○님 픽업")
+                                .replace(Regex("""[^\n]{1,24}님[을\s]"""), "○○님 ")
+                            sendDebugLog("PICKUP_SEEN", head + "\n" + masked.take(300))
+                        } else {
+                            sendDebugLog("PICKUP_SEEN", head)
+                        }
+                    }
+                } else if (pickupHintSeen && !pickupGoneLogged) {
+                    /* ★ 트립당 **한 번만** 보낸다.
+                     *  픽업 안내는 창이 바뀔 때마다 보였다 안 보였다 한다(오늘 MULTI_WINDOW 1,600건).
+                     *  막지 않으면 그 전환마다 서버로 날아간다 — 로그 폭증이고, 화면 글자가
+                     *  섞인 로그라 쌓일수록 개인정보 위험도 같이 커진다. */
+                    pickupHintSeen = false; pickupGoneLogged = true
+                    sendDebugLog("PICKUP_GONE",
+                        "$lastPlatform | 트립=${if (lastTripId > 0) "#$lastTripId" else "없음"} | " +
+                        "픽업 ${pickupKmMax}km — 출발지는 건드리지 않음")
+                }
+            }
+
             if (!isActiveCallScreen) {
                 Log.d(TAG, "콜 화면 아님 -> 무시")
                 return
@@ -905,6 +1453,7 @@ class NaviIntentReceiver : AccessibilityService() {
                 Log.d(TAG, "✅ 화면에서 탑승 감지(운행상태) → 취소방지 활성 + 출발지 재설정")
                 restampOriginAtBoarding()
             }
+
 
             // [v93] 미출근 상태에선 LocationTrackingService가 꺼져 있다(신고한 대로 근무 중에만 수집).
             //  그런데 자동출근은 바로 이 상황 — 미출근인데 콜이 잡힌 순간 — 을 위해 있는 기능이다.
@@ -937,6 +1486,9 @@ class NaviIntentReceiver : AccessibilityService() {
             if (lastTripId <= 0 || forceNewTripOnNextScan) {
                 tripPlatform = lastPlatform
                 sendDebugLog("TRIP_START", "$lastPlatform | lat=$curLat lng=$curLng")
+                // [2026-11-27] 지난번에 못 지운 취소 운행을 여기서 한 번 치운다.
+                //  새 콜이 잡히는 순간이면 전파가 돌아와 있을 가능성이 가장 높다.
+                try { retryFailedDeletes() } catch (e: Exception) {}
                 createNewTripWithGps(curLat, curLng)
             } else {
                 // [v3.1x] 운행 중 플랫폼 전환 금지
@@ -979,15 +1531,34 @@ class NaviIntentReceiver : AccessibilityService() {
             Thread.sleep(500)
         }
         forceNewTripOnNextScan = false  // [R1] 소비(한 번만)
+        try { getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+            .edit().putLong("last_trip_at", System.currentTimeMillis()).apply() } catch (e: Exception) {}
         isSendingTrip = true
         tripStartedAt = System.currentTimeMillis()
         passengerBoarded = false; autoBoarded = false; boardedAtSent = false  // 새 운행 시작 → 탑승 플래그 리셋(공차부터)
         uberPayType = null   // [유저592] 새 운행 → 이전 콜의 결제수단 판정이 남지 않게 초기화
         pendingToll = 0      // [통행료] 앞 운행의 통행료가 다음 운행에 딸려붙지 않게 초기화
         pendingPromo = 0     // [호출료] 같은 이유 — 앞 콜의 호출료가 다음 콜에 묻어가면 안 된다
+        // [2026-11-25] 앞 트립의 타이핑 기록도 지운다. 안 지우면 이어타기 판정이 엉뚱한 트립에서 돈다.
+        uberTypedAt = 0L; uberTypedTrip = -1; uberTypedFare = 0
         if (carryBoardToNextTrip) { passengerBoarded = true; autoBoarded = true; carryBoardToNextTrip = false }  // [R1] 유령 마감 후 이어진 새 트립은 이미 탑승상태 → 취소방지 유지
         if (lastPlatform == UBER) { passengerBoarded = true; autoBoarded = true }  // [v53 #124] 우버는 배차=이미 운행(픽업신호 없음) → 즉시 실차 태깅(회색 궤적/실차거리 누락 방지)
         originRestamped = false   // 새 운행 → 출발지 재설정 대기
+        /* ★ [2026-11-30] 콜을 수락한 순간의 위치를 따로 보관한다.
+         *  originLat/Lng 는 탑승 때 픽업지점으로 덮어써지므로, 그 전 값을 여기 남긴다. */
+        callLat = lat; callLng = lng
+        /* ★★ [2026-11-30] 픽업 값을 **지우지 않는다.**
+         *
+         *  처음엔 새 트립이니 깨끗이 지웠다. 그런데 대표 설명대로라면 우버는
+         *  ("콜 잡으면 녹색, 손님 태우면 빨강") 트립이 **탑승 때** 생기고,
+         *  픽업은 그 **전에** 끝난다. 여기서 지우면 방금 모은 거리가 그대로 사라져
+         *  픽업 거리가 100% 유실된다 — 로그만 보고 "기능이 안 돈다"고 또 헤맬 뻔했다.
+         *
+         *  대신 **신선한 값만** 넘긴다(30분). 앞 콜 picked 값이 몇 시간 뒤 새 트립에
+         *  붙는 걸 막는다. 트립 번호는 서버 응답 뒤에 정해지므로 거기서 이어붙인다. */
+        val pickupFresh = pickupKmMax >= 0 && System.currentTimeMillis() - pickupSeenAt < 30 * 60_000L
+        if (!pickupFresh) { pickupKmMax = -1.0; pickupMinMax = -1 }
+        pickupHintSeen = false; pickupGoneLogged = false; pickupTripId = -1
         lastUberWrittenFare = 0   // [우버0원수정] 새 트립 → 서버기록값 추적 초기화
         recentFinalTripId = -1    // [#4116] 새 운행 시작 → 이전 마감 요금갱신 추적 종료(교차오염 방지)
         ensureWorkStarted()       // [근무 자동출근] 자동기록만 써도 근무세션이 시작/재개되게
@@ -1053,6 +1624,12 @@ class NaviIntentReceiver : AccessibilityService() {
                         Log.d(TAG, "🚕 새 트립: #$lastTripId | $oName | $lastPlatform")
                         sendDebugLog("TRIP_START", "#$lastTripId | $lastPlatform | 출발 $oName")
                         if (lastPlatform == UBER && !boardedAtSent) { boardedAtSent = true; markBoardedAtNow(lastTripId) }  // [v53 #124] 우버 실차 시작시각 즉시 기록(실차율 정확도)
+                        /* ★ 트립 생성 전에 모은 픽업 거리를 이 트립 것으로 넘긴다(위 주석 참고). */
+                        if (pickupKmMax >= 0) {
+                            pickupTripId = lastTripId
+                            sendDebugLog("PICKUP_CARRY", "#$lastTripId | 트립 생성 전에 본 픽업 ${pickupKmMax}km ${pickupMinMax}분 인계")
+                        }
+
                     }
                     conn.disconnect()
                 } catch (e: Exception) {
@@ -1180,6 +1757,74 @@ class NaviIntentReceiver : AccessibilityService() {
 
     // [정확도] 실제 손님 탑승 순간 = 진짜 픽업 지점. 출발지(좌표+이름)를 여기로 1회 재설정.
     //   콜수락~탑승 사이 빈 이동이 출발지로 잘못 찍히던 문제(#4) 해결. 실차 궤적/배지의 출발동도 픽업 기준이 됨.
+    /**
+     * 우버 화면에서 픽업까지 (분, km) 를 읽는다. 없으면 null.
+     *
+     * 실측 원문(14일 로그):
+     *   "...오프라인으로 전환할 수 없습니다\n운행 플래너\n3분\n0.7km\n정화님 픽업\n목차..."
+     *   "...운행 플래너\n0분\n0km\n郁崴님 픽업..."
+     *
+     * ★ 「님 픽업」 **앞**에 붙은 분/km 만 받는다. 같은 화면에 "90 m", "15 m" 같은
+     *   도로 안내(다음 회전까지)가 따로 있어서, 화면 전체에서 아무 숫자나 긁으면 그걸 집는다.
+     *   순서(분 → km → 님 픽업)가 일정하므로 그 덩어리만 정규식으로 묶는다.
+     */
+    private fun parsePickupEta(allText: String): Pair<Int, Double>? {
+        val m = Regex("""(\d{1,3})\s*분\s*\n\s*([\d.]{1,6})\s*km[\s\S]{0,40}?님\s*픽업""")
+            .find(allText) ?: return null
+        val mins = m.groupValues[1].toIntOrNull() ?: return null
+        val km = m.groupValues[2].toDoubleOrNull() ?: return null
+        // 100km 넘는 픽업은 없다. 파싱이 엉뚱한 걸 집었다는 뜻이라 버린다.
+        if (km < 0 || km > 100 || mins < 0 || mins > 300) return null
+        return mins to km
+    }
+
+    /**
+     * 화면 원문을 로그로 보내도 되는 계정인가.
+     *
+     * 화면 글자에는 도로명·주소가 섞이고, 드물게 다른 앱 화면이 들어온다(2026-11-08 사고).
+     * 그래서 **문구를 맞춰야 하는 계정에서만** 원문을 보낸다. 나머지 기사에게서는
+     * 숫자만 모은다 — 분포를 내는 데는 그걸로 충분하고, 개인을 가리키지 않는다.
+     */
+    private fun isScreenProbeAccount(): Boolean = try {
+        val p = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+        p.getString("user_id", "") == "1" || p.getBoolean("screen_probe", false)
+    } catch (e: Exception) { false }
+
+    /**
+     * 퀘스트 보상을 서버에 보낸다. 어느 운행에 붙일지는 **서버가 정한다** —
+     * 그 시각에 가장 가까운 그날 운행이고, 이미 promo 가 있으면 붙이지 않는다.
+     * 금액은 그대로 보낸다(퀘스트는 공제가 없다).
+     */
+    private fun postQuestReward(date: String, hhmm: String, amount: Int, title: String) {
+        questPostExec.execute {
+            try {
+                val prefs = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+                val uid = prefs.getString("user_id", "") ?: ""
+                if (uid.isBlank()) return@execute
+                val json = JSONObject().apply {
+                    put("user_id", uid); put("date", date); put("time", hhmm)
+                    put("amount", amount); put("title", title)
+                }
+                val conn = (URL("$SERVER_URL/api/quest-reward").openConnection().apply {
+                    com.callradar.app.Auth.tok?.let { t -> if (t.isNotBlank()) setRequestProperty("Authorization", "Bearer $t") }
+                } as HttpURLConnection).apply {
+                    requestMethod = "POST"; setRequestProperty("Content-Type", "application/json")
+                    doOutput = true; connectTimeout = 12000; readTimeout = 12000
+                }
+                conn.outputStream.write(json.toString().toByteArray())
+                val code = conn.responseCode
+                val body = try { conn.inputStream.bufferedReader().readText() } catch (e: Exception) { "" }
+                conn.disconnect()
+                sendDebugLog("QUEST_POST", "$date $hhmm ₩$amount → $code ${body.take(120)}")
+                /* 서버가 "못 붙였다"고 하면 보낸 기록을 지운다 — 다음 화면에서 다시 시도한다. */
+                if (body.contains("\"ok\":false")) questRewardSent.remove("$date/$hhmm/$amount")
+            } catch (e: Exception) {
+                questRewardSent.remove("$date/$hhmm/$amount")
+                sendDebugLog("QUEST_POST", "실패: ${e.message}")
+            }
+        }
+    }
+
     private fun restampOriginAtBoarding() {
         if (lastTripId <= 0) return
         // [#4 실차율] 탑승 순간 boarded_at을 즉시 1회 전송 — 픽업이 코앞(<120m)이라 아래 출발지 재설정이 보류돼도
@@ -1212,6 +1857,20 @@ class NaviIntentReceiver : AccessibilityService() {
                     put("user_id", userId)
                     if (oName.isNotBlank()) put("origin", oName)
                     put("origin_lat", lat); put("origin_lng", lng)
+                    /* ★ [2026-11-30] 콜 수락 위치 — 여태 여기서 덮어쓰고 버린 값이다.
+                     *  이게 있어야 "몇 km 에서 콜이 떴나"를 셀 수 있다. */
+                    if (callLat != 0.0 || callLng != 0.0) { put("call_lat", callLat); put("call_lng", callLng) }
+                    /* 픽업 거리: 우버가 화면에 띄운 값이 있으면 그걸 쓰고(screen),
+                     *  없으면 콜 수락 지점 → 픽업 지점 직선거리로 계산한다(gps).
+                     *  직선거리는 실제 주행보다 짧다 — 출처를 같이 남겨 나중에 섞어 쓰지 않게 한다. */
+                    if (pickupKmMax >= 0 && pickupTripId == tripId) {
+                        put("pickup_km", pickupKmMax)
+                        if (pickupMinMax >= 0) put("pickup_min", pickupMinMax)
+                        put("pickup_src", "screen")
+                    } else if (callLat != 0.0 || callLng != 0.0) {
+                        put("pickup_km", Math.round(distanceMeters(callLat, callLng, lat, lng) / 10.0) / 100.0)
+                        put("pickup_src", "gps")
+                    }
                     // [실차시간 2단계] 탑승 시각 기록 → 실차 = 탑승~하차
                     put("boarded_at", java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date()))
                 }
@@ -1287,6 +1946,9 @@ class NaviIntentReceiver : AccessibilityService() {
                     // [자동마감 직후 재출근 추적] 마감이 '구간 분할' 로 동작하는 것을 집계가 알 수 있게.
                     try { com.callradar.app.WorkAutoEnd.noteChainedAutoStart(this, now) } catch (e: Exception) {}
                     try { com.callradar.app.WorkSegments.open(this, now) } catch (e: Exception) {}   // [v93] 자동출근도 구간을 남긴다
+                    /* [2026-11-29] 운행이 시작되면 플로팅을 띄운다(설정이 켜져 있을 때만).
+                     *  대표 지적대로 '출근 눌렀을 때'와 '콜이 잡혔을 때' 둘 다에서 뜬다. */
+                    try { com.callradar.app.FloatingTripService.showIfWanted(this) } catch (e: Exception) {}
                 }
                 // [v93] ps > 0L(일시정지 → 자동 재개) 분기 삭제.
                 //  자동기록은 오탐이 난다(플랫폼 대기화면 스침, 즉시취소 콜 등). 트립이 '생겼다'는 것만으로
@@ -1323,7 +1985,17 @@ class NaviIntentReceiver : AccessibilityService() {
     //  플랫폼마다 표기가 달라서 변형을 함께 받는다: 통행 요금 / 통행료 / 유료도로 / 하이패스
     //  라벨과 숫자 사이에 조사·서술어가 낄 수 있어(예: "통행료는 3,300원") 12자까지 건너뛴다.
     //  단 그 사이에 다른 숫자가 있으면 안 잡는다(미터요금 오독 방지).
-    private val TOLL_LABELS = Regex("(?:통행\\s*요금|통행료|유료\\s*도로(?:\\s*이용료)?|하이패스)[^0-9₩\\n]{0,12}₩?\\s*([0-9,]{2,9})")
+    /* ★★ [2026-11-28] **줄바꿈을 허용한다.** 이 정규식은 여태 사실상 안 걸렸다.
+     *  옛 패턴은 라벨과 금액 사이에 [^0-9₩\n] 만 허용했다 — 즉 **같은 줄**이어야 했다.
+     *  그런데 실제 화면은 전부 줄이 나뉘어 있다(접근성은 뷰 단위로 읽으므로 당연하다):
+     *    우버   "입력하신 요금이 맞습니까? / 4,800원 / 미터기 요금 / 4,800원 / 통행 요금 / 0원"
+     *    카카오 "손님이 직접결제 하셨나요? / 미터기 요금 / 8,500 / 통행 요금 / 0 / 영수증 발급"
+     *  (슬래시가 줄바꿈이다.) 그래서 통행료는 라벨이 버젓이 떠 있어도 0 으로 남았다.
+     *  11/28 공항 세 건이 전부 통행료 0 이었던 것도 이 때문으로 보인다.
+     *
+     *  금액 0 도 잡는다({1,9}). "라벨을 못 봤다"와 "0 이라고 적혀 있다"는 다른 사실이고,
+     *  뒤쪽이면 묻지도 알리지도 않아야 하기 때문이다. */
+    private val TOLL_LABELS = Regex("(?:통행\\s*요금|통행료|유료\\s*도로(?:\\s*이용료)?|하이패스)[\\s:·]{0,6}₩?\\s*([0-9,]{1,9})")
 
     // 우버 실제 화면(2026-08 확인): 통행료가 없으면 "해당 경로에는 통행료가 발생하지 않았습니다"라고 뜬다.
     //  라벨이 있다고 금액이 있는 게 아니므로, 부정문이면 먼저 걸러낸다.
@@ -1335,6 +2007,25 @@ class NaviIntentReceiver : AccessibilityService() {
         val v = m.groupValues[1].replace(",", "").toIntOrNull() ?: 0
         // 100원 미만은 오독, 10만원 초과는 미터요금을 잘못 물었을 가능성
         return if (v in 100..100000) v else 0
+    }
+
+    /* 화면이 **통행료 0 이라고 말했는가.** '못 봤다'와 다르다.
+     *  0 이라고 적혀 있으면 묻지도 알리지도 않는다 — 기사를 두 번 귀찮게 하지 않는다.
+     *   · 우버  "해당 경로에는 통행료가 발생하지 않았습니다"
+     *   · 우버·카카오 "통행 요금 / 0" 또는 "통행 요금 / 0원" */
+    private fun tollSaidZero(allText: String, pkg: String?): Boolean {
+        /* ★ 우버의 "통행 요금 0" 은 **기사가 채워 넣는 빈 칸**이지 "없다"는 말이 아니다.
+         *  실측 11/27 #79929: 화면은 통행 요금 0 이었지만 전표는 13,200원이었다.
+         *  그 칸을 믿고 넘기면 오늘 찾아낸 누락을 내일 다시 놓친다.
+         *  우버에서 0 을 확정하는 문장은 하나뿐이다 —
+         *    "해당 경로에는 통행료가 발생하지 않았습니다"  (우버가 스스로 판단해 적는다)
+         *
+         *  카카오는 다르다. 그 화면의 '통행 요금' 은 **미터기가 집계한 값**이고,
+         *  결제 요청 직전 확인 화면이라 그 숫자가 곧 청구액이다. 0 이면 0 이다. */
+        if (TOLL_NONE.containsMatchIn(allText)) return true
+        if (pkg == UBER) return false
+        val m = TOLL_LABELS.find(allText) ?: return false
+        return (m.groupValues[1].replace(",", "").toIntOrNull() ?: -1) == 0
     }
 
     /**
@@ -1381,6 +2072,101 @@ class NaviIntentReceiver : AccessibilityService() {
                 Log.d(TAG, "🛣️ 호출료 기록: #$tripId ${amount}원")
             } catch (e: Exception) { Log.e(TAG, "호출료 기록 실패: ${e.message}") }
         }.start()
+    }
+
+    /* [호출료 대기] 금액은 모른다 — **붙는다는 사실만** 남긴다. promo 는 0 그대로 둔다.
+     *  promo_type='호출료대기' 가 "퇴근할 때 물어볼 것" 표시다. 금액이 채워지면 '호출료'로 바뀐다.
+     *  그래서 매출은 지금 1원도 움직이지 않는다 — 기사가 넣기 전까지 전표와 어긋날 일이 없다. */
+    private fun putTripPromoPending(tripId: Int) {
+        Thread {
+            try {
+                val prefs = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+                val userId = prefs.getString("user_id", null) ?: return@Thread
+                val json = JSONObject().apply { put("user_id", userId); put("promo_type", "호출료대기") }
+                val conn = (URL("$SERVER_URL/api/trips/$tripId").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply {
+                    requestMethod = "PUT"; setRequestProperty("Content-Type", "application/json; charset=utf-8"); doOutput = true; connectTimeout = 15000; readTimeout = 20000
+                }
+                conn.outputStream.use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
+                conn.responseCode; conn.disconnect()
+                Log.d(TAG, "🚨 호출료 대기 표시: #$tripId")
+            } catch (e: Exception) { Log.e(TAG, "호출료 대기 표시 실패: ${e.message}") }
+        }.start()
+    }
+
+    /* [통행료 대기] 호출료 대기와 같은 방식이다. toll 은 0 그대로 두고 toll_src 에만 표시를 남긴다.
+     *  금액이 채워지면 toll_src 가 '수동'·'전표대조' 등으로 바뀌면서 대기 목록에서 빠진다.
+     *  통행료는 수입이 아니라 경비다 — 매출에 더해지는 게 아니라 순수익에서 차감된다. */
+    private fun putTripTollPending(tripId: Int) {
+        Thread {
+            try {
+                val prefs = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+                val userId = prefs.getString("user_id", null) ?: return@Thread
+                val json = JSONObject().apply { put("user_id", userId); put("toll", 0); put("toll_src", "통행료대기") }
+                val conn = (URL("$SERVER_URL/api/trips/$tripId").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply {
+                    requestMethod = "PUT"; setRequestProperty("Content-Type", "application/json; charset=utf-8"); doOutput = true; connectTimeout = 15000; readTimeout = 20000
+                }
+                conn.outputStream.use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
+                conn.responseCode; conn.disconnect()
+                Log.d(TAG, "\uD83D\uDEE3\uFE0F 통행료 대기 표시: #$tripId")
+            } catch (e: Exception) { Log.e(TAG, "통행료 대기 표시 실패: ${e.message}") }
+        }.start()
+    }
+
+    /* [콜카드] 못 잡은 콜을 **동 단위로만** 센다. 개별 콜은 어디에도 안 남는다.
+     *  같은 카드가 1초에도 여러 번 다시 그려지므로 (출발,도착) 키로 2분간 중복을 막는다. */
+    @Volatile private var lastCardKey = ""
+    @Volatile private var lastCardAt = 0L
+
+    private fun collectCallCard(pkg: String, lines: List<String>) {
+        // 동/읍/면/리 토큰만 뽑는다. 건물·문·동호수는 여기서 떨어진다.
+        val re = Regex("([가-힣]{1,8}\\d{0,2}(?:동|읍|면|리))")
+        val cells = ArrayList<String>(2)
+        for (l in lines) {
+            val m = re.find(l.trim()) ?: continue
+            val v = m.groupValues[1]
+            if (cells.isEmpty() || cells[0] != v) { if (!cells.contains(v)) cells.add(v) }
+            if (cells.size >= 2) break
+        }
+        if (cells.size < 2) return                 // 애매하면 안 센다
+        val from = cells[0]; val to = cells[1]
+        val now = System.currentTimeMillis()
+        val key = "$from>$to"
+        if (key == lastCardKey && now - lastCardAt < 120_000L) return
+        lastCardKey = key; lastCardAt = now
+        val plat = PLATFORM_NAMES[pkg] ?: "기타"
+        sendDebugLog("CALLCARD", "$plat | $from → $to")
+        Thread {
+            try {
+                val json = JSONObject().apply { put("platform", plat); put("from", from); put("to", to) }
+                val conn = (URL("$SERVER_URL/api/callcard").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"; setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    doOutput = true; connectTimeout = 8000; readTimeout = 10000
+                }
+                conn.outputStream.use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
+                conn.responseCode; conn.disconnect()
+            } catch (e: Exception) {}
+        }.start()
+    }
+
+    /* [호출료 대기] 상태바에 **조용히** 한 줄 남긴다 — 소리·진동 없음(IMPORTANCE_LOW).
+     *  이유: 이어타기 중이면 다음 손님이 이미 타 있다. 운전 중에 울리는 알림은 기사가 끈다.
+     *  끈 알림은 없는 알림이다. 그래서 눌러도 되고 안 눌러도 되게 둔다 —
+     *  안 누르면 퇴근할 때 어차피 한 번에 묻는다("나중에 입력하기" 버튼이 따로 필요 없다). */
+    private fun notifyCallFeePending() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            nm.createNotificationChannel(android.app.NotificationChannel(
+                "callradar_callfee", "호출료 입력 대기",
+                android.app.NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
+            val txt = "호출료 콜이 있었어요. 금액은 우버가 나중에 얹으니, 퇴근할 때 한 번에 넣으시면 됩니다."
+            val n = android.app.Notification.Builder(this, "callradar_callfee")
+                .setSmallIcon(android.R.drawable.ic_menu_edit)
+                .setContentTitle("\uD83D\uDE95 호출료 입력 대기")
+                .setContentText(txt).setStyle(android.app.Notification.BigTextStyle().bigText(txt))
+                .setOnlyAlertOnce(true).setAutoCancel(true).build()
+            nm.notify(7971, n)
+        } catch (e: Exception) {}
     }
 
     // [#4116] 마감된 트립의 요금을 서버에서 갱신(수정결제 최종금액 반영).
@@ -1493,6 +2279,82 @@ class NaviIntentReceiver : AccessibilityService() {
     }
 
     // 취소 시 트립 삭제 (0원 유령기록 방지)
+    /* 못 지운 운행을 적어 둔다. 전파가 끊긴 지하차도·터널에서 취소하면 한 번에 실패하는데,
+     *  여태 그걸 기억하지 않아 유령이 그대로 남았다. 다음 기회에 다시 지운다. */
+    /* 화면이 "통행료 0" 이라고 말한 운행. 마감 시점에는 화면 글자가 없으므로
+     *  본 순간에 적어 두고 마감 때 꺼내 쓴다. */
+    @Volatile private var tollZeroTripId = -1
+    @Volatile private var lastQuestKey = ""
+    /** 같은 예약 화면이 여러 번 그려져도 한 번만 남기기 위한 표시. */
+    @Volatile private var lastReserveKey = ""
+    /** 같은 퀘스트 보상을 거듭 보내지 않기 위한 표시(화면은 몇 번이고 다시 그려진다). */
+    /* ★ [2026-12-01 수정] 예전엔 키를 **하나만** 들고 있었다(`lastQuestRewardKey`). 수입 화면
+     *   한 장에 퀘스트가 두 건(1,500 / 3,000) 있으면 두 번째가 첫 번째 키를 밀어내서,
+     *   화면을 다시 그릴 때 첫 번째가 또 날아갔다. 보낸 것은 전부 기억한다. */
+    private val questRewardSent = java.util.Collections.synchronizedSet(HashSet<String>())
+    /* ★ 전송은 **한 줄로 세워서** 보낸다. 보상마다 Thread 를 따로 띄우니 두 요청이 같은 초에
+     *   서버에 닿아, 둘 다 "이 운행은 promo 가 비었다"고 보고 같은 운행을 골랐다(1,500원 유실). */
+    private val questPostExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+    @Volatile private var lastPayTripId = -1
+
+    /* 결제수단 표시. 'direct' 는 **기사가 직접 받았다**는 뜻이고 현금/카드는 아직 모른다.
+     *  전표를 넣으면 섹션으로 확정된다(신용카드 섹션→카드 / 어디에도 없음→현금). */
+    private fun putTripPayment(tripId: Int, pay: String) {
+        Thread {
+            try {
+                val prefs = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+                val userId = prefs.getString("user_id", null) ?: return@Thread
+                val json = JSONObject().apply { put("user_id", userId); put("payment_type", pay) }
+                val conn = (URL("$SERVER_URL/api/trips/$tripId").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply {
+                    requestMethod = "PUT"; setRequestProperty("Content-Type", "application/json; charset=utf-8"); doOutput = true; connectTimeout = 15000; readTimeout = 20000
+                }
+                conn.outputStream.use { it.write(json.toString().toByteArray(Charsets.UTF_8)) }
+                conn.responseCode; conn.disconnect()
+                Log.d(TAG, "\uD83D\uDCB3 결제수단 기록: #$tripId $pay")
+            } catch (e: Exception) { Log.e(TAG, "결제수단 기록 실패: ${e.message}") }
+        }.start()
+    }
+
+    private fun rememberFailedDelete(tripId: Int) {
+        try {
+            val prefs = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+            val cur = prefs.getString("pending_deletes", "") ?: ""
+            val set = cur.split(",").filter { it.isNotBlank() }.toMutableSet()
+            set.add(tripId.toString())
+            // 너무 쌓이면 오래된 것부터 버린다 — 이건 안전망이지 장부가 아니다.
+            val keep = set.toList().takeLast(20).joinToString(",")
+            prefs.edit().putString("pending_deletes", keep).apply()
+        } catch (e: Exception) {}
+    }
+
+    /* 새 운행이 시작될 때 한 번 재시도한다. 그때는 보통 전파가 돌아와 있다. */
+    private fun retryFailedDeletes() {
+        try {
+            val prefs = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+            val cur = prefs.getString("pending_deletes", "") ?: ""
+            if (cur.isBlank()) return
+            val userId = prefs.getString("user_id", null) ?: return
+            val ids = cur.split(",").mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }
+            if (ids.isEmpty()) { prefs.edit().remove("pending_deletes").apply(); return }
+            prefs.edit().remove("pending_deletes").apply()   // 먼저 비운다 — 또 실패하면 다시 쌓인다
+            Thread {
+                for (tid in ids) {
+                    try {
+                        val json = JSONObject().apply { put("user_id", userId) }
+                        val conn = (URL("$SERVER_URL/api/trips/$tid").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply {
+                            requestMethod = "DELETE"; setRequestProperty("Content-Type", "application/json")
+                            doOutput = true; connectTimeout = 10000; readTimeout = 10000
+                        }
+                        conn.outputStream.write(json.toString().toByteArray())
+                        val code = conn.responseCode; conn.disconnect()
+                        if (code in 200..299) sendDebugLog("TRIP_DELETE_RETRY", "#$tid | 성공")
+                        else rememberFailedDelete(tid)
+                    } catch (e: Exception) { rememberFailedDelete(tid) }
+                }
+            }.start()
+        } catch (e: Exception) {}
+    }
+
     private fun deleteCurrentTrip() {
         val tripId = lastTripId
         if (tripId <= 0) return
@@ -1508,9 +2370,30 @@ class NaviIntentReceiver : AccessibilityService() {
                     requestMethod = "DELETE"; setRequestProperty("Content-Type", "application/json")
                     doOutput = true; connectTimeout = 10000; readTimeout = 10000
                 }
-                conn.outputStream.write(json.toString().toByteArray()); conn.responseCode
-                Log.d(TAG, "🗑️ 취소 트립 삭제: #$tripId"); conn.disconnect()
-            } catch (e: Exception) { Log.e(TAG, "트립 삭제 실패: ${e.message}") }
+                conn.outputStream.write(json.toString().toByteArray())
+                /* ★★ [2026-11-27] 응답을 **읽고 판정한다.**
+                 *  여태 responseCode 를 호출만 하고 버렸다. 그래서 서버가 거부해도,
+                 *  요청이 아예 안 나가도 로그에는 늘 "삭제"라고 찍혔다.
+                 *
+                 *  실측(11/27 전수검사): 유령 운행 38 건(기사 15 명). 그 기사들의 로그에
+                 *  **TRIP_DELETE_API 가 한 건도 없다** — 서버는 이 로그를 대상이 없어도
+                 *  남기므로, 요청 자체가 서버에 닿지 않았다는 뜻이다.
+                 *  어디서 끊기는지 모르는 채로는 고칠 수 없으니, 먼저 보이게 만든다.
+                 *  (이 로그가 쌓이면 원인이 드러난다 — 예외인지, 거부인지, 타임아웃인지.) */
+                val code = conn.responseCode
+                conn.disconnect()
+                if (code in 200..299) {
+                    Log.d(TAG, "🗑️ 취소 트립 삭제: #$tripId")
+                } else {
+                    Log.e(TAG, "취소 트립 삭제 거부: #$tripId HTTP $code")
+                    sendDebugLog("TRIP_DELETE_FAIL", "#$tripId | HTTP $code")
+                    rememberFailedDelete(tripId)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "트립 삭제 실패: ${e.message}")
+                sendDebugLog("TRIP_DELETE_FAIL", "#$tripId | ${e.javaClass.simpleName}: ${e.message}")
+                rememberFailedDelete(tripId)
+            }
             finally { clearAutoBadgePrefs(); clearTripState(); synchronized(this) { lastTripId = -1; activeTripId = -1; lastLocalTripId = -1; lastSentDest = ""; lastSentTime = 0L; tripStartedAt = 0L; passengerBoarded = false; originLat = 0.0; originLng = 0.0; tripPlatform = ""
                 // [취소후 새콜] 취소 직후 이어지는 새 콜이 즉시 감지되게 억제창·잔여상태 완전 초기화.
                 clickHandledUntil = 0L; lastTriggerTime = 0L; originRestamped = false; recentFinalTripId = -1; isSendingTrip = false; screenAddrPickup = ""; screenAddrDest = ""; lastLoggedScreenAddr = "" } }
@@ -1520,6 +2403,10 @@ class NaviIntentReceiver : AccessibilityService() {
     private fun finalizeCurrentTrip(fare: Int) {
         val tripId = lastTripId
         if (tripId <= 0) return
+        /* [2026-11-25] 마지막 운행 시각. '자동기록 끊김' 알림이 **자는 동안** 울리는 걸 막는 데 쓴다.
+         *  (아래 reportPreviousOutage 머리말 참고) */
+        try { getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+            .edit().putLong("last_trip_at", System.currentTimeMillis()).apply() } catch (e: Exception) {}
         // [v93 일시정지 자동해제] 운행이 실제로 완료 마감된 지금에서야 일시정지를 푼다.
         //  트립 생성(ensureWorkStarted) 시점이 아니다 — 거기선 오탐·즉시취소 콜도 통과해버렸다.
         //  취소된 트립은 deleteCurrentTrip으로 빠지므로 여기 오지 않는다.
@@ -1608,21 +2495,76 @@ class NaviIntentReceiver : AccessibilityService() {
         try {
             val toIcn   = lat in 37.42..37.50 && lng in 126.42..126.50     // 인천공항 T1·T2
             val fromYj  = originLat in 37.42..37.57 && originLng in 126.34..126.62  // 영종도·공항 일대
+            /* ★★ [2026-11-27] **귀로도 본다.** 통행료를 받는 건 공항이 아니라 다리다.
+             *  여태 조건이 toIcn(도착이 공항) 한 방향뿐이었다. 11/19 에 "영종도에서 탄 손님은
+             *  다리를 안 건넌다"는 대표 지적을 반영하면서 방향을 한쪽으로 잠갔고,
+             *  그 바람에 **공항에서 나오는 길은 통째로 감지 밖**이 됐다.
+             *  실측 11/27 #79969(공항→한남동): 통행료 12,200원이 로그 한 줄 없이 사라졌다.
+             *  같은 날 #79929(서울→공항)는 경고라도 떴는데 이쪽은 그조차 없었다.
+             *  조건은 대칭이다 — 영종도 밖 ↔ 공항 사이를 15km 넘게 오갔으면 다리를 건넌 것이다. */
+            val fromIcn = originLat in 37.42..37.50 && originLng in 126.42..126.50
+            val toYj    = lat in 37.42..37.57 && lng in 126.34..126.62
+            val crossedBridge = (toIcn && !fromYj) || (fromIcn && !toYj)
+            /* ★★ [2026-11-27 대표 지적] "공항 갈 때 다리만 넘는 게 아니라 고속도로 톨게이트를
+             *  중간중간 지나잖아. 막히면 돌아가고, 올림픽이나 강변북로를 안 타면 통행료가 올라가."
+             *
+             *  맞다. 그러면 '공항을 오갔나'는 **처음부터 틀린 축**이었다. 통행료는 다리가 아니라
+             *  유료도로가 받는다. 서울 밖 장거리면 어디든 붙을 수 있다(10월 곤지암·부발·홍성도
+             *  같은 구멍이었을 것이다). 그래서 공항 밖까지 넓힌다.
+             *
+             *  넓히면 오탐이 는다 — 국도로만 가면 통행료가 0이다. 11/19 에 "오탐이 쌓이면
+             *  진짜 누락 때도 안 보게 된다"고 정리한 그 함정이다. 그래서 팝업에 [통행료 없음]을
+             *  같이 둔다(서버 toll-skip). 오탐 비용이 버튼 한 번이면 넓혀도 된다.
+             *
+             *  ★ 다음 단계는 **톨게이트 좌표**다(대표 제안). 궤적이 영업소 반경을 지났는지 보면
+             *    추측 없이 '유료도로를 탔다'가 확정된다. 그때 이 거리 규칙은 걷어낸다. */
+            val seoulBox = { la: Double, ln: Double -> la in 37.42..37.71 && ln in 126.76..127.19 }
+            val outOfSeoul = (originLat != 0.0 && lat != 0.0) &&
+                             (!seoulBox(lat, lng) || !seoulBox(originLat, originLng))
+            val longTrip = originLat != 0.0 && lat != 0.0 &&
+                           distanceMeters(originLat, originLng, lat, lng) >= 20000.0
             val farEnough = originLat != 0.0 && lat != 0.0 &&
                             distanceMeters(originLat, originLng, lat, lng) >= 15000.0
-            if (toIcn && !fromYj && farEnough && pendingToll <= 0 && actualFare > 0) {
-                sendDebugLog("TOLL_MISS_AIRPORT", "#$tripId | ${actualFare}원 | 인천공항행(다리 건넘)인데 통행료 0")
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-                    nm.createNotificationChannel(android.app.NotificationChannel("callradar_farecheck", "요금 확인", android.app.NotificationManager.IMPORTANCE_HIGH))
-                    val txt = "인천공항 운행인데 통행료가 0원으로 잡혔어요. 영수증을 보고 기록에서 통행료를 넣어주세요."
-                    val n = android.app.Notification.Builder(this, "callradar_farecheck")
-                        .setSmallIcon(android.R.drawable.ic_dialog_alert)
-                        .setContentTitle("⚠️ 통행료 확인")
-                        .setContentText(txt).setStyle(android.app.Notification.BigTextStyle().bigText(txt))
-                        .setAutoCancel(true).build()
-                    nm.notify(7901, n)
-                }
+            /* ★★ [2026-11-27] 화면에서 본 통행료를 **마감할 때도** 쓴다.
+             *  여태 통행료를 쓰는 길이 둘뿐이었다 — 요금 화면 스캔, 그리고 종료 화면 스캔.
+             *  오늘처럼 둘 다 안 돌고 타이핑만 온 운행에서는 pendingToll 을 들고도 안 썼다.
+             *  마감은 어떤 경로로 끝나든 반드시 지나간다. 여기서 한 번 더 막는다. */
+            if (pendingToll > 0 && lastTollTripId != tripId) {
+                lastTollTripId = tripId
+                sendDebugLog("TOLL_FINALIZE", "#$tripId | ${pendingToll}원 | 마감 시 기록")
+                putTripToll(tripId, pendingToll)
+            }
+            /* ★★ [2026-11-28] **화면이 0 이라고 말했으면 묻지 않는다.**
+             *  통행료 라벨을 제대로 읽게 고치고 나니(줄바꿈 허용), 대부분의 운행은 화면이 이미
+             *  "통행 요금 0" 또는 "통행료가 발생하지 않았습니다" 라고 말하고 있었다.
+             *  그걸 무시하고 거리·좌표로 추측해 묻는 것이 바로 오탐이다. */
+            val saidZero = (tollZeroTripId == tripId)
+            val tollLikely = !saidZero && ((crossedBridge && farEnough) || (outOfSeoul && longTrip))
+            if (tollLikely && pendingToll <= 0 && actualFare > 0) {
+                val dir = if (crossedBridge) (if (toIcn) "인천공항행" else "인천공항발") else "서울 밖 장거리"
+                sendDebugLog("TOLL_MISS_AIRPORT", "#$tripId | ${actualFare}원 | $dir(다리 건넘)인데 통행료 0")
+                /* ★★ [2026-11-27] 알림만 던지고 끝내지 않는다.
+                 *  알림은 운행 중에 뜬다 — 운전하는 사람은 못 본다. 실제로 11/27 두 건이
+                 *  그렇게 지나갔고(13,200원·12,200원), 밤에 전표를 맞춰보고서야 알았다.
+                 *  호출료가 쓰는 길을 그대로 쓴다: 금액은 0 그대로 두고 **대기 표시만** 남겨
+                 *  퇴근할 때 묻는다. 매출은 지금 1원도 안 움직인다.
+                 *
+                 *  ★ 금액을 추측하지 않는다. 대표 실측(11/27): 길이 막혀 우회로를 타면
+                 *    통행료가 달라진다 — 같은 공항 운행인데 13,200원과 12,200원이었다.
+                 *    '공항이면 6,600원' 같은 고정값을 넣었다면 둘 다 틀렸을 것이다. */
+                putTripTollPending(tripId)
+                /* ★★ [2026-11-28 대표 지적] "알림이 약간 상황에 맞지 않게 뜬다.
+                 *  공항에 갔을 때도 뜨는 알람이 있어."
+                 *
+                 *  맞다. 실측: 공항을 오갈 때마다 울렸다(11/22~11/28 매일 1~3건).
+                 *  틀린 알림은 아니었다 — 11/27 두 건은 실제로 13,200·12,200원이 빠져 있었다.
+                 *  문제는 **운전 중에 떠서 아무것도 못 한다**는 것이다. 보고 넘기면 그만이다.
+                 *
+                 *  게다가 오늘 감지를 '서울 밖 20km' 까지 넓혔다. 알림까지 같이 넓혔다면
+                 *  경기도 장거리마다 울렸을 것이다 — 넓혀야 할 건 안전망이지 알림이 아니다.
+                 *
+                 *  퇴근 팝업이라는 안전망이 생겼으므로 **알림은 띄우지 않는다.**
+                 *  대기 표시(putTripTollPending)는 위에서 이미 남겼으니 밤에 한 번에 묻는다. */
             }
         } catch (e: Exception) {}
 
@@ -1661,6 +2603,17 @@ class NaviIntentReceiver : AccessibilityService() {
                     //  '출발=도착' 이상치가 됐다(120일 549건, 그중 513건이 "이름은 있는데 좌표만 같음").
                     //  하차 GPS는 이름과 무관하게 확실한 사실이므로 항상 남긴다.
                     if (hasGps) { put("dest_lat", lat); put("dest_lng", lng) }
+                    /* ★★ [2026-11-30] 픽업(공차) 거리 — 마감할 때 같이 보낸다.
+                     *  우버는 출발지 재설정(restamp)을 하지 않기로 했으므로(미리받기 회귀 위험),
+                     *  그 경로로는 서버에 갈 일이 없다. 마감이 유일한 통로다.
+                     *  화면에서 읽은 값이 있을 때만 보낸다 — 없으면 아예 안 보낸다(0 을 지어내지 않는다).
+                     *  서버는 COALESCE(기존값, 새값) 이라 한 번 들어오면 덮이지 않는다. */
+                    if (pickupKmMax >= 0 && pickupTripId == tripId) {
+                        put("pickup_km", pickupKmMax)
+                        if (pickupMinMax >= 0) put("pickup_min", pickupMinMax)
+                        put("pickup_src", "screen")
+                        if (callLat != 0.0 || callLng != 0.0) { put("call_lat", callLat); put("call_lng", callLng) }
+                    }
                     val destName = if (hasGps && dist > 300) reverseGeocode(lat, lng) else null
                     if (!destName.isNullOrEmpty()) put("destination", destName)
                 }
@@ -1970,7 +2923,27 @@ class NaviIntentReceiver : AccessibilityService() {
                 seenAt > 0L -> (now - seenAt) / 60000L
                 else -> 0L
             }
-            if (gapMin >= 30L && seenAt > 0L) {
+            /* ★★ [2026-11-25 기사 제보] "업뎃 이후로 **아침마다** 이런 알림이 보이네요.
+             *                              물론 전 취침 중이었습니다."
+             *  실물: 오전 6:17 에 "자동기록이 34분 꺼져 있었어요" — 자는 동안 울렸다.
+             *
+             *  원인: 11/17 에 이 알림을 넣으면서 **근무 중인지 안 봤다.** gapMin >= 30 이면 무조건 울렸다.
+             *  삼성 One UI 의 '잠자는 앱'은 밤새 접근성 서비스를 재우고 아침에 깨운다 —
+             *  그게 정상 동작인데, 깨어날 때마다 "끊겼었어요"를 IMPORTANCE_HIGH 로 쏜 것이다.
+             *  자는 사람을 깨우는 알림은 곧 꺼지는 알림이고, 꺼진 알림은 없는 알림이다.
+             *  정작 **진짜 필요한 때**(근무 중 6시간 37분 공백, 11/16 실측)에 안 보게 된다.
+             *
+             *  고치는 기준: **그 공백이 운행 흐름을 끊었을 때만** 알린다.
+             *   · 근무 중이어야 하고(work_start > 0),
+             *   · 마지막 운행이 3시간 안쪽이어야 한다.
+             *  두 번째 조건이 필요한 이유 — 퇴근을 안 누르고 자는 기사가 많다(42시간 세션 사고가 그것이다).
+             *  그러면 work_start 가 밤새 살아 있어 첫 조건만으로는 아침 알림을 못 막는다.
+             *  운행이 방금까지 있었다는 건 기사가 깨어서 일하고 있었다는 뜻이고, 그때 끊긴 건 진짜 사고다.
+             *
+             *  로그(ACC_OFF/ACC_KILL)는 조건과 무관하게 그대로 남는다 — 원인 추적은 계속한다. */
+            val lastTripAt = p.getLong("last_trip_at", 0L)
+            val recentlyDriving = lastTripAt > 0L && now - lastTripAt <= 3 * 3600_000L
+            if (gapMin >= 30L && seenAt > 0L && working && recentlyDriving) {
                 try {
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager

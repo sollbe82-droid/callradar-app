@@ -279,7 +279,14 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
     //  예전엔 기사설정 여섯 칸으로 추정한 lpg_daily_cost 뿐이었는데, 설정을 안 한 기사(대부분)는
     //  연료비 0 으로 잡혀 **순수익이 부풀어** 보였다. 옛 값은 지우지 않고 폴백으로만 둔다.
     var fuelDailyMeasured by remember { mutableStateOf(prefs.getInt("fuel_daily_measured", 0)) }
-    val lpgDailyCost = if (fuelDailyMeasured > 0) fuelDailyMeasured else prefs.getInt("lpg_daily_cost", 0)
+    /* [2026-11-25] 기사가 직접 정한 값이 있으면 그게 이긴다(0 도 '정했다'로 친다 —
+     *  회사가 가스를 대주는 기사는 0 이 맞는 값이다). 안 정했으면 예전처럼 실측. */
+    val fuelManualSet = prefs.getInt("fuel_daily_manual", -1)
+    val lpgDailyCost = when {
+        fuelManualSet >= 0 -> fuelManualSet
+        fuelDailyMeasured > 0 -> fuelDailyMeasured
+        else -> prefs.getInt("lpg_daily_cost", 0)
+    }
     // [v17] daily_expense(일 고정지출) 제거 — 잡지출/영수증으로 일원화. 순수익 계산에서 뺌.
     val feePercent = prefs.getInt("fee_percent", 0)
     var profile by remember { mutableStateOf<HomeProfile?>(null) }
@@ -595,6 +602,85 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
         }
 
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            /* ★★ [2026-11-24] 기사 유형·사납금을 **헤더에 상시로** 둔다.
+             *
+             *  실측(서버, 11/24): 활성 기사 88명 중 **차량유형 미설정 76명(86%), 사납금 0원 65명(74%)**.
+             *  725콜을 뛴 기사도 driver_type 이 비어 있었다 — 설정 팝업은 신규에게만 뜨고
+             *  기존 기사에게는 한 번도 안 떴다는 뜻이다.
+             *
+             *  팝업을 또 띄우지 않는다. 팝업은 한 번이고 헤더는 매일이다.
+             *  (당근이 '양재2동'을 헤더에 상시 띄우는 것과 같은 자리다 — 그래서 설정이 된다.)
+             *  비어 있으면 경고색으로, 채워져 있으면 조용한 회색 한 줄로 둔다. */
+            run {
+                val needType = driverType.isBlank() || prefs.getString("driver_type", "").isNullOrBlank()
+                val needSanap = driverType == "corporate" && dailySanap <= 0
+                val label = when {
+                    needType -> "기사 유형을 모릅니다 — 누르면 10초"
+                    needSanap -> "사납금을 모릅니다 — 순수익이 안 나옵니다"
+                    driverType == "corporate" -> "법인 · 사납금 ${String.format("%,d", dailySanap)}원"
+                    else -> "개인택시"
+                }
+                val warn = needType || needSanap
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .background(if (warn) Color(0xFF3A2A12) else AppTheme.surface2, RoundedCornerShape(10.dp))
+                        .clickable { onOpenSettings() }
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("🚕", fontSize = 14.sp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(label, fontSize = 13.sp, color = if (warn) accent else muted,
+                        fontWeight = if (warn) FontWeight.Bold else FontWeight.Normal,
+                        modifier = Modifier.weight(1f))
+                    Text("›", fontSize = 18.sp, color = if (warn) accent else muted)
+                }
+            }
+            /* ★★ [2026-11-27] 자동기록 안내를 **헤더에 상시로** 둔다.
+             *
+             *  실측(서버 GPS 교차검증, 11/27): 최근 30일 활동 기사 106명 중 **19명(18%)이 '수동'**.
+             *  그중 #460은 10월 246건 가운데 106건(43%)이 0원이었다. 좌표는 다 찍혀 있으니
+             *  운행은 진짜였다 — 플로팅은 거리를 알아도 **요금은 모른다**. 그런데 그 0원을
+             *  "잘못 기록됐다"고 보고 23건을 직접 지웠다. 반쪽짜리로 쓰다가 앱을 못 믿게 된 것이다.
+             *
+             *  '금액 안 넣은 운행 N건 · 채우기' 배너는 이미 있다. 하지만 그건 **손으로 채우라**는
+             *  말이어서, 켜면 저절로 들어온다는 사실을 끝까지 알려주지 않는다. 게다가 그 배너는
+             *  스크롤을 내려야 보이는 자리에 있다.
+             *
+             *  기사유형 한 줄이 통한 자리에 같은 방식으로 한 줄 더 둔다.
+             *  팝업은 한 번이고 헤더는 매일이다. 조르지 않고, 누르면 그 자리에서 켤 수 있게 한다.
+             *  노출 게이트는 아래 자동기록 카드와 같다(play=전체, onestore=권한 보유자). */
+            run {
+                val autoAllowed = if (com.callradar.app.BuildConfig.FLAVOR == "play") true
+                                  else (acctAdmin || acctEntitled)
+                val tick = com.callradar.app.MainActivity.permCheckTick.value
+                val accNow = remember(refreshKey, tick) {
+                    (android.provider.Settings.Secure.getString(
+                        context.contentResolver, "enabled_accessibility_services") ?: "")
+                        .contains("com.callradar.app/com.callradar.app.NaviIntentReceiver")
+                }
+                var askAuto by remember { mutableStateOf(false) }
+                if (autoAllowed && !accNow) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .background(Color(0xFF3A2A12), RoundedCornerShape(10.dp))
+                            .clickable { askAuto = true }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("\uD83E\uDD16", fontSize = 14.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (noFareCount > 0) "요금 안 들어온 운행 ${noFareCount}건 \u2014 자동기록이 꺼져 있습니다"
+                            else "자동기록이 꺼져 있습니다 \u2014 요금을 손으로 넣어야 합니다",
+                            fontSize = 13.sp, color = accent, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text("\u203A", fontSize = 18.sp, color = accent)
+                    }
+                }
+                if (askAuto) com.callradar.app.screen.AutoRecordSetupDialog(context) { askAuto = false }
+            }
             // 월 누적 + 지출 + 순수익
             val cal = Calendar.getInstance(); val month = cal.get(Calendar.MONTH) + 1
             val monthFare = profile?.monthFare ?: 0
@@ -662,13 +748,41 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                                 val owedSanap = effDailySanap * sanapDaysQuota
                                 val sanapMet = isCorporate && effDailySanap > 0 && sanapDaysQuota > 0 && owedSanap > 0 &&
                                     (monthWorkedDays > sanapDaysQuota || (profile?.monthFare ?: 0) >= owedSanap)
-                                val todayNet = calcNetIncome(todayFare, 1, if (sanapMet) 0 else effDailySanap)
+                                /* ★★ [2026-11-25 대표 제보] "앱 키니까 −14,994 찍혀 있다."
+                                 *
+                                 *  자정이 막 지나 매출이 0원인데 고정비(유류비·사납금)를 그대로 깔아서
+                                 *  '오늘 내 몫'이 **마이너스**로 떴다. 하루를 시작하며 보는 첫 숫자가 그것이다.
+                                 *
+                                 *  틀린 계산이기도 하다 — 사납금도 유류비도 **일을 해야 생기는 돈**이다.
+                                 *  운행이 0건이면 아직 시작도 안 한 날이거나 쉬는 날이고, 그날 고정비는 0이다.
+                                 *  (월 누적은 이미 '매출 있는 날 수'만큼만 깐다. 여기만 매일 깔고 있었다.)
+                                 *
+                                 *  운행이 하나라도 있으면 음수도 그대로 보여준다. 그건 사실이고,
+                                 *  오늘 아직 사납금을 못 채웠다는 뜻이라 기사가 알아야 하는 숫자다. */
+                                val startedToday = todayTrips > 0 || todayFare > 0
+                                val todayNet = if (startedToday)
+                                    calcNetIncome(todayFare, 1, if (sanapMet) 0 else effDailySanap) else 0
                                 Text("오늘 내 몫", fontSize = 12.sp, color = muted)
-                                Text("${String.format("%,d", todayNet)}원", fontSize = 32.sp, fontWeight = FontWeight.Bold,
+                                Text(if (startedToday) "${String.format("%,d", todayNet)}원" else "아직 시작 전",
+                                    fontSize = if (startedToday) 32.sp else 24.sp, fontWeight = FontWeight.Bold,
                                     color = if (todayNet > 0) green else muted)
                                 // 매출은 근거로 한 줄 — 색은 '들어온 돈' 파랑으로 통일(달력·기록과 같은 규칙).
                                 Text((if (sanapMet) "사납금 완납 · " else "") + "매출 ${String.format("%,d", todayFare)}원",
                                     fontSize = 11.sp, color = Color(0xFF60A5FA), modifier = Modifier.padding(top = 2.dp))
+                                /* [2026-11-25] 뺀 돈을 **보이게** 한다.
+                                 *  대표 제보: "유류비를 고정해놓은 게 없는데 그 항목 칸도 안 보여."
+                                 *  −14,994 가 어디서 왔는지 알 길이 없으면 숫자를 못 믿는다.
+                                 *  실측인지 직접 정한 값인지도 같이 적는다. */
+                                run {
+                                    val parts = buildList {
+                                        if (!sanapMet && effDailySanap > 0) add("사납금 ${String.format("%,d", effDailySanap)}")
+                                        if (lpgDailyCost > 0) add("유류 ${String.format("%,d", lpgDailyCost)}" +
+                                            (if (fuelManualSet >= 0) "(직접)" else "(실측)"))
+                                    }
+                                    if (parts.isNotEmpty() && startedToday)
+                                        Text("− " + parts.joinToString(" · ") + "원", fontSize = 10.sp, color = muted,
+                                            modifier = Modifier.padding(top = 1.dp))
+                                }
                             } else {
                                 Text("오늘 매출", fontSize = 12.sp, color = muted)
                                 Text(if (todayFare > 0) "${String.format("%,d", todayFare)}원" else "0원",
@@ -690,8 +804,53 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                         Column(horizontalAlignment = Alignment.CenterHorizontally) { val avg = if (todayTrips > 0) todayFare / todayTrips else 0; Text("${String.format("%,d", avg)}", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = AppTheme.text); Text("콜 평균", fontSize = 11.sp, color = muted) }
                         Column(horizontalAlignment = Alignment.CenterHorizontally) { Text(if (todayFare >= goalFare) "달성!" else "${String.format("%,d", goalFare - todayFare)}", fontSize = if (todayFare >= goalFare) 18.sp else 20.sp, fontWeight = FontWeight.Bold, color = if (todayFare >= goalFare) green else AppTheme.text); Text(if (todayFare >= goalFare) "목표완료" else "남은금액", fontSize = 11.sp, color = muted) }
                     }
+                    /* ★★ [2026-11-25 대표 지적] "전표를 앱에 찍는 게 메인 화면에 있어야 되는데 안 보여."
+                     *
+                     *  맞는 말이었다. 여태 더보기 메뉴 한참 아래에 묻혀 있었다.
+                     *  전표 한 장이면 화면에 안 뜨는 통행료·호출료가 한꺼번에 맞고,
+                     *  자동기록이 통째로 놓친 운행까지 되살아난다(orphan 복구).
+                     *  **앱에서 가장 강한 도구인데 가장 안 보이는 자리에 있었다.**
+                     *
+                     *  자리는 여기가 맞다 — 이 카드가 '오늘 매출'을 말하는 곳이고,
+                     *  전표는 그 숫자가 맞는지 확인하는 유일한 원천이다. 숫자 바로 밑에 둔다.
+                     *  (별도 카드로 만들지 않는다. 홈에 카드가 하나 더 늘면 그만큼 아래가 밀린다.) */
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider(color = AppTheme.surface2)
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { try { com.callradar.app.MeterReceiptActivity.start(context) } catch (e: Exception) {} }
+                            .padding(top = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🧾", fontSize = 16.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("전표로 오늘 매출 맞추기", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = AppTheme.text)
+                            Text("미터기 '당일상세거래내역' 한 장이면 통행료·호출료까지 들어갑니다",
+                                fontSize = 10.sp, color = muted, lineHeight = 13.sp)
+                        }
+                        Text("›", fontSize = 20.sp, color = accent)
+                    }
                 }
             }
+
+            /* ★★ [2026-11-30] 귀로 — 매출 카드 바로 아래. 거점 밖일 때만 펼쳐진다.
+             *  여태 귀로의 유일한 출구가 결제 직후 5초 오버레이였다. 운전 중에 뜨고 사라지며
+             *  놓치면 다시 볼 길이 없었다. 기사가 "그럼 어디로 가지"를 제일 오래 고민하는 건
+             *  손님 내려주고 차 세워놓고 있는 동안이고, 그때 보는 화면이 홈이다.
+             *  검증(11/30): 서버는 제대로 답하고 있었다 — 공항 서울행 50%·1순위 운서동 75%.
+             *  기능이 아니라 출구가 없었던 문제다. */
+            if (userId.isNotBlank()) {
+                HomewardCard(userId = userId, modifier = Modifier.padding(bottom = 12.dp))
+            }
+
+            /* ★ [2026-11-30] 접근성이 풀렸을 때의 경고를 홈 상단으로 올린다.
+             *  경고가 없던 건 아니다 — '자동 기록' 행 안에 빨간 문구가 있었다. 하지만 그 자리는
+             *  "켜러 들어간 사람"이 보는 자리고, 이 배너는 "안 켜진 줄 모르는 사람"이 보는 자리다.
+             *  재설치·업데이트 때 안드로이드가 접근성 바인딩을 끊는다(정상 동작이고 스토어
+             *  자동 업데이트에서도 간혹 일어난다). 기사 눈에는 "어제까지 되던 게 오늘 안 된다"로만
+             *  보인다. 꺼졌을 때만 나타나므로 평소에는 자리를 차지하지 않는다. */
+            AccBrokenBanner(modifier = Modifier.padding(bottom = 12.dp))
 
             // [v18] 근무 세션 (핸들링 스타일: 시간 카운팅 + 일시정지/재개 + 시간당 매출) — 순수 prefs, 앱 죽어도 이어짐
             run {
@@ -732,6 +891,16 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                 var showDistReset by remember { mutableStateOf(false) }   // [거리초기화] 오염된 세션거리(548km 등) 수동 리셋
                 var showPastSessions by remember { mutableStateOf(false) }   // [v41] 지난 근무 기록 보기/공유
                 var showEndConfirm by remember { mutableStateOf(false) }   // [v23] 실수 퇴근 방지 확인
+                /* ★★ [2026-11-24] 호출료 입력 대기 — 우버가 요금 화면에 안 띄우는 돈.
+                 *  실측(대표 전표 대조 11/22~23): 하루 33,000원, 매출의 약 6%.
+                 *  접근성이 배차 배지로 "붙는다"는 사실만 찍어두고, 금액은 여기서 묻는다.
+                 *  퇴근 때 묻는 이유 — 우버는 이어타기가 되므로 운행 직후엔 다음 손님이 이미 타 있다.
+                 *  (상세: screen/CallFeeDialog.kt 머리말) */
+                var callFeeItems by remember { mutableStateOf<List<com.callradar.app.screen.CallFeeItem>>(emptyList()) }
+                var callFeeCommon by remember { mutableStateOf<List<Int>>(emptyList()) }
+                var tollFeeItems by remember { mutableStateOf<List<com.callradar.app.screen.CallFeeItem>>(emptyList()) }
+                var tollFeeCommon by remember { mutableStateOf<List<Int>>(emptyList()) }
+                var showCallFee by remember { mutableStateOf(false) }
                 var sumGrossMin by remember { mutableStateOf(0L) }
                 var sumNetMin by remember { mutableStateOf(0L) }
                 var sumDistKm by remember { mutableStateOf(0f) }
@@ -786,8 +955,8 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                     val effShiftSanap = if (driverType == "corporate") prefs.getInt("daily_sanap", 0) else 0
                     // [2026-08-29] 실측 하루 연료비 우선 — 위 lpgDailyCost 와 같은 규칙이어야 한다
                     //  (정관: 같은 지표의 가드가 자리마다 다르면 이미 사고가 난 것).
-                    val fdm = prefs.getInt("fuel_daily_measured", 0)
-                    sumFixedCost = (if (fdm > 0) fdm else prefs.getInt("lpg_daily_cost", 0)) + effShiftSanap
+                    // [2026-11-25] 위 lpgDailyCost 와 같은 우선순위를 쓴다 — 자리마다 다르면 이미 사고다.
+                    sumFixedCost = lpgDailyCost + effShiftSanap
                     sumNetProfit = (sFare - sumFixedCost).coerceAtLeast(0)
                     // [통행료] 오늘·이번 달 선결제액을 영수증에 실어준다. 실패해도 영수증은 그대로 뜬다.
                     if (userId.isNotEmpty()) scope.launch {
@@ -876,6 +1045,7 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                     prefs.edit().putLong("last_work_start", workStart).putLong("last_work_paused_total", pausedTotal).putLong("last_work_end", now).apply()
                     workStart = 0L; pausedTotal = 0L; pauseStart = 0L
                     // [km폭주 수정①] 퇴근 시 세션 거리 0으로 초기화 — 다음 세션으로 누적 이월되던 것 차단(634→1228km 원인).
+                    run { try { com.callradar.app.FloatingTripService.hide(context) } catch (e: Exception) {} }
                     prefs.edit().putLong("work_start", 0L).putLong("work_paused_total", 0L).putLong("work_pause_start", 0L).putFloat("work_distance_m", 0f).putBoolean("meter_local", false).apply()
                     workDist = 0f
                     pushWorkSession(0L, 0L, 0L, 0)
@@ -885,16 +1055,56 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                     com.callradar.app.ScreenCaptureService.stopSession(context)   // [v24] 퇴근 시 화면권한 해제
                     com.callradar.app.Telemetry.log(context, "shift_end", "home", meta = sumFare.toString())
                     showEndSummary = true
+                    /* 영수증이 떠 있는 동안 비어 있는 호출료를 받아둔다 → 확인을 누르면 바로 뜬다.
+                     *  실패하면 빈 목록이라 아무 일도 안 일어난다. 서버가 느려서 퇴근이 막히면 안 된다. */
+                    scope.launch {
+                        try {
+                            val (its, com0) = com.callradar.app.screen.fetchCallFeePending(context)
+                            callFeeItems = its; callFeeCommon = com0
+                            val (tits, tcom) = com.callradar.app.screen.fetchTollPending(context)
+                            tollFeeItems = tits; tollFeeCommon = tcom
+                        } catch (e: Exception) {}
+                    }
                   } catch (e: Exception) {
                     // 안전망: 예상치 못한 예외에도 세션은 종료 상태로 만들고 요약을 띄운다(강제종료 방지).
                     try {
                         workStart = 0L; pausedTotal = 0L; pauseStart = 0L
-                        prefs.edit().putLong("work_start", 0L).putLong("work_paused_total", 0L).putLong("work_pause_start", 0L).putFloat("work_distance_m", 0f).putBoolean("meter_local", false).apply()
+                        run { try { com.callradar.app.FloatingTripService.hide(context) } catch (e: Exception) {} }
+                    prefs.edit().putLong("work_start", 0L).putLong("work_paused_total", 0L).putLong("work_pause_start", 0L).putFloat("work_distance_m", 0f).putBoolean("meter_local", false).apply()
                         workDist = 0f
                     } catch (e2: Exception) {}
                     try { stopMeter() } catch (e2: Exception) {}
                     showEndSummary = true
                   }
+                }
+                if (showCallFee) {
+                    com.callradar.app.screen.CallFeeDialog(
+                        items = callFeeItems, common = callFeeCommon,
+                        tollItems = tollFeeItems, tollCommon = tollFeeCommon,
+                        // [2026-11-24] 오늘 아직 안 물었으면 주유 칸도 같이 띄운다(하루 한 번).
+                        askFuel = !com.callradar.app.screen.fuelAskedToday(context),
+                        onDone = {
+                            showCallFee = false
+                            // 저장한 건은 서버에서 빠진다 → 다시 받아 남은 것만 들고 있는다(홈 한 줄에 쓰인다).
+                            scope.launch {
+                                try {
+                                    val (its, com0) = com.callradar.app.screen.fetchCallFeePending(context)
+                                    callFeeItems = its; callFeeCommon = com0
+                                    val (tits, tcom) = com.callradar.app.screen.fetchTollPending(context)
+                                    tollFeeItems = tits; tollFeeCommon = tcom
+                                } catch (e: Exception) {}
+                            }
+                        })
+                }
+                /* 홈을 열 때 한 번 본다. 한 번 놓친 호출료를 영영 안 채우는 걸 막는다 —
+                 *  지금 0원 기록이 한 달째 안 채워지고 있다. */
+                LaunchedEffect(Unit) {
+                    try {
+                        val (its, com0) = com.callradar.app.screen.fetchCallFeePending(context)
+                        callFeeItems = its; callFeeCommon = com0
+                        val (tits, tcom) = com.callradar.app.screen.fetchTollPending(context)
+                        tollFeeItems = tits; tollFeeCommon = tcom
+                    } catch (e: Exception) {}
                 }
                 LaunchedEffect(Unit) { if (workStart > 0L) { com.callradar.app.WorkAutoEnd.schedule(context, workStart, prefs.getInt("work_max_hours", 0)); if (prefs.getBoolean("meter_local", false) && paused == false && distEnabled) startMeter() } }  // [v23 예약복원 + km폭주③ 소유폰만 미터 재개]
                 LaunchedEffect(active, paused) {
@@ -1032,7 +1242,7 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                                 Text("수고하셨습니다!", fontSize = 11.sp, fontFamily = mono, color = muted, modifier = Modifier.padding(top = 2.dp))
                             }
                         },
-                        confirmButton = { Button(onClick = { showEndSummary = false }, colors = ButtonDefaults.buttonColors(containerColor = accent)) { Text("확인", color = Color.Black) } },
+                        confirmButton = { Button(onClick = { showEndSummary = false; if (callFeeItems.isNotEmpty() || tollFeeItems.isNotEmpty() || !com.callradar.app.screen.fuelAskedToday(context)) showCallFee = true }, colors = ButtonDefaults.buttonColors(containerColor = accent)) { Text("확인", color = Color.Black) } },
                         dismissButton = { OutlinedButton(onClick = {
                             try { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, receiptText) }, "영수증 공유")) } catch (e: Exception) {}
                         }) { Text("📤 공유") } },
@@ -1355,7 +1565,9 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                                     if (newDay) com.callradar.app.WorkSegments.clear(context)
                                     com.callradar.app.WorkResume.clear(context)   // [v93] 새 출근 → 지난 자동 재개 안내는 끝난 얘기
                                     com.callradar.app.WorkSegments.open(context, t)
-                                    pushWorkSession(t, 0L, 0L, todayFare); com.callradar.app.Telemetry.log(context, "shift_start", "home"); com.callradar.app.WorkAutoEnd.schedule(context, t, maxHours); com.callradar.app.TimingLog.send(context, "shift_start"); if (distEnabled) startMeter(); if (prefs.getBoolean("voice_on", false) && homeBrief.isNotBlank()) homeTts?.speak(homeBrief, TextToSpeech.QUEUE_FLUSH, null, "brief") }, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = green), shape = RoundedCornerShape(12.dp)) { Text("🟢 출근 (근무 시작)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+                                    pushWorkSession(t, 0L, 0L, todayFare); com.callradar.app.Telemetry.log(context, "shift_start", "home"); com.callradar.app.WorkAutoEnd.schedule(context, t, maxHours)
+                                    // [2026-11-29] 출근 → 플로팅 띄우기 (설정이 켜져 있을 때만)
+                                    try { com.callradar.app.FloatingTripService.showIfWanted(context) } catch (e: Exception) {}; com.callradar.app.TimingLog.send(context, "shift_start"); if (distEnabled) startMeter(); if (prefs.getBoolean("voice_on", false) && homeBrief.isNotBlank()) homeTts?.speak(homeBrief, TextToSpeech.QUEUE_FLUSH, null, "brief") }, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = green), shape = RoundedCornerShape(12.dp)) { Text("🟢 출근 (근무 시작)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
                             } else {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                     OutlinedButton(onClick = {
@@ -1369,6 +1581,18 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                                             pushWorkSession(workStart, pausedTotal, t, prefs.getInt("work_start_fare", 0)); stopMeter() }
                                     }, modifier = Modifier.weight(1f).height(46.dp), shape = RoundedCornerShape(10.dp)) { Text(if (paused) "▶ 근무 재개" else "☕ 휴식", color = accent, fontWeight = FontWeight.Bold) }
                                     Button(onClick = { showEndConfirm = true }, modifier = Modifier.weight(1f).height(46.dp), colors = ButtonDefaults.buttonColors(containerColor = red), shape = RoundedCornerShape(10.dp)) { Text("🔴 퇴근", color = Color.White, fontWeight = FontWeight.Bold) }
+                                }
+                            }
+                            /* [호출료] 안 채운 게 남아 있으면 한 줄 남긴다. 누르면 그 자리에서 넣는다.
+                             *  카드가 아니라 한 줄인 이유 — 매일 뜨는 것이라 크면 방해가 된다. */
+                            if (callFeeItems.isNotEmpty() || tollFeeItems.isNotEmpty()) {
+                                TextButton(onClick = { showCallFee = true }, modifier = Modifier.align(Alignment.CenterHorizontally), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                                    val lab = when {
+                                        callFeeItems.isEmpty() -> "🛣️ 통행료 ${tollFeeItems.size}건 비어 있어요 — 넣기"
+                                        tollFeeItems.isEmpty() -> "🚕 호출료 ${callFeeItems.size}건 비어 있어요 — 넣기"
+                                        else -> "🚕 호출료 ${callFeeItems.size}건 · 🛣️ 통행료 ${tollFeeItems.size}건 — 넣기"
+                                    }
+                                    Text(lab, fontSize = 12.sp, color = accent, fontWeight = FontWeight.Bold)
                                 }
                             }
                             // [v41] 지난 근무 기록 보기/공유 진입 — 퇴근 후 자정이 지나도 과거 세션을 다시 공유
@@ -1439,6 +1663,21 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(if (isCorporate) "회사 지급액" else "순수익", fontSize = 12.sp, color = muted)
                                 Text("${String.format("%,d", netIncome)}원", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (netIncome > 0) accent else red)
+                            }
+                            /* ★★ [2026-11-24] 재료가 비면 **틀렸다고 말한다.**
+                             *  지금은 사납금 0원·유형 미설정인 채로 순수익이 맞는 척 떠 있다.
+                             *  맞는 척하면 기사가 고칠 이유가 없다 — 86%가 비어 있는 이유가 이것이다.
+                             *  숫자를 숨기지는 않는다. 다만 무엇이 빠졌는지 한 줄로 말한다. */
+                            run {
+                                val lacks = buildList {
+                                    if (driverType.isBlank()) add("기사 유형")
+                                    if (isCorporate && dailySanap <= 0) add("사납금")
+                                    if (lpgDailyCost <= 0 && prefs.getInt("fuel_daily_measured", 0) <= 0) add("유류비")
+                                }
+                                if (lacks.isNotEmpty()) {
+                                    Text("※ ${lacks.joinToString(" · ")}이(가) 비어 있어 추정치입니다 — 위 🚕 줄에서 채우면 정확해집니다",
+                                        fontSize = 10.sp, color = Color(0xFFFBBF24), lineHeight = 14.sp)
+                                }
                             }
                             if (isCorporate && !cashToCompany && monthCash > 0) {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1528,7 +1767,11 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                 var showAutoSetup by remember { mutableStateOf(false) }
                 // [v53 #103/#124] 업데이트 후 삼성 '제한된 설정'으로 접근성이 꺼진 경우 자동 감지 → 설정 안내 자동 표시.
                 LaunchedEffect(refreshKey, permTick) {
-                    if (showAuto) {
+                    /* [2026-11-29] 첫 실행 화면(FirstRunSetup)이 떠 있는 동안에는 띄우지 않는다.
+                     *  둘이 겹치면 신규 기사가 처음 보는 화면이 팝업 두 장이 된다 —
+                     *  첫 실행을 '하나만'으로 줄인 이유가 통째로 무너진다. */
+                    val firstRunPending = !prefs.getBoolean("first_run_setup_done", false)
+                    if (showAuto && !firstRunPending) {
                         val accNow = (android.provider.Settings.Secure.getString(context.contentResolver, "enabled_accessibility_services") ?: "").contains("com.callradar.app/com.callradar.app.NaviIntentReceiver")
                         if (autoRec && !accNow) showAutoSetup = true
                     }

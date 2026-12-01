@@ -843,8 +843,8 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                     listOf("전체", "오늘", "어제").forEach { filter -> FilterChip(selected = dateFilter == filter, onClick = { dateFilter = filter }, label = { Text(filter, fontSize = 11.sp) }, modifier = Modifier.height(30.dp), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = accent, selectedLabelColor = Color.Black, containerColor = AppTheme.surface2, labelColor = muted)) }
                     FilterChip(selected = dateFilter == "날짜선택", onClick = { showDatePicker = true }, label = { Text(if (dateFilter == "날짜선택" && customDate.isNotEmpty()) customDate.substring(5) else "\uD83D\uDCC5", fontSize = 11.sp) }, modifier = Modifier.height(30.dp), colors = FilterChipDefaults.filterChipColors(selectedContainerColor = accent, selectedLabelColor = Color.Black, containerColor = AppTheme.surface2, labelColor = muted))
                     Spacer(Modifier.weight(1f))
-                    Surface(onClick = onOpenDailySettlement, shape = RoundedCornerShape(15.dp), color = Color(0xFF1E3A2E), modifier = Modifier.height(30.dp)) {
-                        Row(modifier = Modifier.padding(horizontal = 12.dp).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) { Text("\uD83D\uDCCB 마감", fontSize = 11.sp, color = Color(0xFF6EE7B7), fontWeight = FontWeight.Bold) }
+                    Surface(onClick = { try { com.callradar.app.MeterReceiptActivity.start(ctx) } catch (e: Exception) {} }, shape = RoundedCornerShape(15.dp), color = Color(0xFF1E3A2E), modifier = Modifier.height(30.dp)) {
+                        Row(modifier = Modifier.padding(horizontal = 12.dp).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) { Text("\uD83E\uDDFE 전표", fontSize = 11.sp, color = Color(0xFF6EE7B7), fontWeight = FontWeight.Bold) }
                     }
                 }
                 // 요약 (홈 스타일)
@@ -1168,6 +1168,12 @@ private fun CalendarView(userId: String) {
             LpgSettlementDialog(liters = monthLpgLiters, receipt = monthLpgAmount,
                 onDismiss = { showLpgSheet = false; lpgSheetTick++ })
         }
+        /* ★★ [2026-11-24 제보] "월별 달력 마지막 주가 잘려 보인다."
+         *  달력 칸 계산은 맞다(rows = ceil((firstDayOfWeek + daysInMonth) / 7)).
+         *  잘리는 건 **아래 여백이 없어서**다 — 날짜를 안 고른 달에는 달력 바로 밑에서
+         *  내용이 끝나는데, 그 자리를 하단 탭바가 덮는다. 그래서 마지막 줄만 안 보인다.
+         *  스크롤은 내용 끝까지만 가므로 아무리 밀어도 안 나온다.
+         *  탭바 높이만큼 아래를 비워 둔다. */
         Column(modifier = Modifier.fillMaxSize().verticalScroll(listScroll).padding(horizontal = 10.dp)) {
             // 월 정산 요약 카드
             Card(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), colors = CardDefaults.cardColors(containerColor = card), shape = RoundedCornerShape(12.dp)) {
@@ -1283,11 +1289,10 @@ private fun CalendarView(userId: String) {
                 Spacer(Modifier.height(12.dp)); HorizontalDivider(color = AppTheme.surface2); Spacer(Modifier.height(8.dp))
                 Row(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("${selectedDate} 운행기록", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = AppTheme.text)
-                    if (selectedTrips.isNotEmpty()) {
-                        OutlinedButton(onClick = { shareDayRecordsImage(ctx, "${selectedDate} 운행기록", selectedTrips.reversed()) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp), shape = RoundedCornerShape(8.dp), colors = ButtonDefaults.outlinedButtonColors(contentColor = accent)) {
-                            Text("📷 기록 공유", fontSize = 11.sp)
-                        }
-                    }
+                    /* [2026-11-28 대표 지적] "기록을 누르면 카메라 아이콘이 두 개야. 큰 의미가 없는데 중복"
+                     *  맞다. 같은 shareDayRecordsImage 를 부르는 버튼이 이 화면에 둘 있었다.
+                     *  위쪽 것은 '금액 포함' 체크박스까지 있는 완전판이고 이건 그 축소판이었다.
+                     *  버튼이 둘이면 기사는 어느 쪽이 무엇인지 매번 고민한다 — 하나만 남긴다. */
                 }
                 // [v19] 그날 수입·지출·순수익 요약 (마감 관리용)
                 run {
@@ -1331,14 +1336,18 @@ private fun CalendarView(userId: String) {
                         }
                     }
                 }
-                /* [대표 제보 2026-11-17] "28일까지만 보여. 밑에가 잘린 것 같아."
-                 *  스크롤은 되고 있었다 — 끝까지 내려도 16dp 밖에 안 남아서
-                 *  마지막 줄(29·30일)이 시스템 내비게이션 바 밑에 깔렸다.
-                 *  제스처 바가 24~48dp 를 먹는다. 기기마다 달라서 숫자로 때우지 않고
-                 *  navigationBarsPadding 으로 실제 높이만큼 비운다. */
-                Spacer(Modifier.height(24.dp))
-                Spacer(Modifier.navigationBarsPadding())
             }
+            /* ★★ [2026-11-24 제보] "월별 달력 마지막 주가 잘려 보인다."
+             *
+             *  11/17 에 같은 제보를 받고 아래 여백을 넣었는데, **if (selectedDate != null) 안에
+             *  넣었다.** 그래서 날짜를 고른 뒤에만 여백이 생겼고, 달력만 보고 있으면
+             *  마지막 줄(29·30·31일)이 그대로 내비게이션 바 밑에 깔렸다.
+             *  고친 줄 알았던 버그가 조건 하나 때문에 절반만 고쳐져 있었다.
+             *
+             *  여백을 블록 밖으로 뺀다 — 날짜를 골랐든 안 골랐든 바닥은 항상 비운다.
+             *  제스처 바 높이가 기기마다 다르므로 숫자로 때우지 않고 navigationBarsPadding 을 쓴다. */
+            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.navigationBarsPadding())
         }
     }
 }

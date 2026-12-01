@@ -287,6 +287,8 @@ fun SimpleHomeScreen(
         if (newDay) com.callradar.app.WorkSegments.clear(context)
         com.callradar.app.WorkResume.clear(context)   // [v93] 새 출근 → 지난 자동 재개 안내는 끝난 얘기
         com.callradar.app.WorkSegments.open(context, t)
+        // [2026-11-29] 출근 → 플로팅 띄우기 (설정이 켜져 있을 때만)
+        try { com.callradar.app.FloatingTripService.showIfWanted(context) } catch (e: Exception) {}
         /* [죽은 코드 수정] 자동마감은 work_max_hours > 0 일 때만 걸린다. 그런데 그 값을 켜는 UI 가
          *  클래식 홈에만 있어서(HomeScreen.kt:1236), 간편모드만 쓴 기사는 평생 0 이다.
          *  → 예약을 넣어도 아무 일이 없었다.
@@ -341,6 +343,7 @@ fun SimpleHomeScreen(
             // [v93] last_work_end 기록 — classic 홈엔 있는데 간편모드엔 빠져 있었다.
             //  이 값이 없으면 위 pull의 v91 '퇴근 세션 부활 방지'(resurrect) 가드가 통째로 죽는다.
             //  간편모드 쓰는 기사는 퇴근해도 앱 재실행 시 근무가 되살아날 수 있었다.
+            run { try { com.callradar.app.FloatingTripService.hide(context) } catch (e: Exception) {} }
             prefs.edit().putLong("work_start", 0L).putLong("work_paused_total", 0L).putLong("work_pause_start", 0L).putFloat("work_distance_m", 0f).putBoolean("meter_local", false).putLong("last_work_end", now).apply(); workDist = 0f
             pushWorkSession(0L, 0L, 0L, 0); stopMeter(); com.callradar.app.WorkAutoEnd.cancel(context)
             com.callradar.app.Telemetry.log(context, "shift_end", "simple_home", meta = sFare.toString())
@@ -396,7 +399,8 @@ fun SimpleHomeScreen(
                 conn.outputStream.use { it.write(j.toString().toByteArray(Charsets.UTF_8)) }; conn.responseCode
             } } catch (e: Exception) {} }
         } catch (e: Exception) {
-            try { workStart = 0L; pausedTotal = 0L; pauseStart = 0L; prefs.edit().putLong("work_start", 0L).putLong("work_paused_total", 0L).putLong("work_pause_start", 0L).putFloat("work_distance_m", 0f).putBoolean("meter_local", false).apply(); workDist = 0f; stopMeter() } catch (e2: Exception) {}
+            try { workStart = 0L; pausedTotal = 0L; pauseStart = 0L; run { try { com.callradar.app.FloatingTripService.hide(context) } catch (e: Exception) {} }
+            prefs.edit().putLong("work_start", 0L).putLong("work_paused_total", 0L).putLong("work_pause_start", 0L).putFloat("work_distance_m", 0f).putBoolean("meter_local", false).apply(); workDist = 0f; stopMeter() } catch (e2: Exception) {}
         }
     }
 
@@ -570,6 +574,8 @@ fun SimpleHomeScreen(
     /* [2026-09-03 유저 103] 기본홈에는 이 감지가 있었는데 **간편홈에는 없었다**(간편모드 154명).
      *  그래서 간편모드 기사는 접근성이 꺼져도 앱이 알려주지 않았다. 같은 감지를 넣는다. */
     LaunchedEffect(permTickHome) {
+        // [2026-11-29] 첫 실행 화면이 떠 있는 동안에는 겹쳐 띄우지 않는다(기본홈과 같은 이유).
+        if (!prefs.getBoolean("first_run_setup_done", false)) return@LaunchedEffect
         if (com.callradar.app.AccessibilityState.isBroken(context)) showAutoSetup = true
     }
     val showNotif = Config.NOTIF_CAPTURE_ENABLED && prefs.getBoolean("card_notif", true)
@@ -778,6 +784,69 @@ fun SimpleHomeScreen(
                     )
                 } else {
                     Text("오늘 매출", fontSize = 11.sp, color = muted)
+                }
+                /* ★ [2026-11-27] 자동기록이 꺼져 있으면 히어로에서 바로 말해준다.
+                 *  실측(GPS 교차검증 11/27): 30일 활동 106명 중 19명(18%)이 '수동'이고,
+                 *  그 기사들은 운행의 절반이 0원으로 남는다. 위의 '금액 미반영 N건'은
+                 *  **손으로 채우라**는 말일 뿐, 켜면 저절로 들어온다는 사실은 알려주지 않았다.
+                 *  설정 목록의 'missing' 에도 들어 있지만 그건 스크롤해야 보인다.
+                 *  노출 게이트는 showAuto 와 같다(play=전체, onestore=권한 보유자). */
+                /* ★★ [2026-11-28 대표 지적] "전표를 맞추는 기능을 어디에서도 찾을 수가 없어.
+                 *  홈 화면이나 간편 홈에서 매출이 보이는 자리에 잘 보이게 해야 되는데 그게 없잖아."
+                 *
+                 *  맞다. 간편홈에는 전표 입구가 **한 개도 없었다**(실측: MeterReceipt 참조 0건).
+                 *  전표는 이 숫자가 맞는지 확인하는 유일한 원천인데, 숫자 옆에 길이 없었다.
+                 *  11/28 실측: 앱 320,100 / 전표 376,100 — 56,000원이 통행료·호출료·퀘스트보상으로
+                 *  빠져 있었고, 전표 한 장이면 전부 메워진다. 금액 바로 밑에 둔다. */
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .background(AppTheme.surface2, RoundedCornerShape(10.dp))
+                        .clickable { try { com.callradar.app.MeterReceiptActivity.start(context) } catch (e: Exception) {} }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("\uD83E\uDDFE", fontSize = 14.sp)
+                    Spacer(Modifier.width(6.dp))
+                    Text("전표로 맞추기", fontSize = 12.sp, color = AppTheme.text, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(4.dp))
+                    Text("\u203A", fontSize = 15.sp, color = AppTheme.muted)
+                }
+                /* ★★ [2026-11-30] 귀로 — 매출 바로 아래. 거점 밖일 때만 펼쳐진다.
+                 *  여태 귀로는 결제 직후 5초 오버레이 하나뿐이었다. 운전 중에 떠서 사라지고,
+                 *  놓치면 다시 볼 길이 없었다. 그런데 "그럼 어디로 가지"를 제일 오래 고민하는 건
+                 *  손님 내려주고 차 세워놓고 있는 동안이고, 그때 보는 화면이 여기다. */
+                run {
+                    val uid = context.getSharedPreferences("callradar_prefs", android.content.Context.MODE_PRIVATE)
+                        .getString("user_id", "") ?: ""
+                    if (uid.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        HomewardCard(userId = uid)
+                    }
+                }
+                run {
+                    val accNow = remember(permTickHome) {
+                        (android.provider.Settings.Secure.getString(
+                            context.contentResolver, "enabled_accessibility_services") ?: "")
+                            .contains(context.packageName)
+                    }
+                    /* ★ [2026-11-30] 두 상황을 가른다. 여태 한 줄로 뭉쳐 있었다.
+                     *   ① 켜뒀는데 OS 에서 풀린 경우(isBroken) = **경고**.
+                     *      재설치·업데이트 때 안드로이드가 접근성 바인딩을 끊는다. 정상 동작이고
+                     *      스토어 자동 업데이트에서도 간혹 일어난다. 기사 눈에는 "어제까지 되던 게
+                     *      오늘 안 된다"로만 보인다 — 그래서 눈에 띄는 배너로 올린다.
+                     *   ② 한 번도 안 켠 경우 = **권유**. 이건 조용한 한 줄이 맞다.
+                     *  둘은 배타적이다(isBroken 이면 auto_record_on 이 true 다). */
+                    val broken = com.callradar.app.AccessibilityState.isBroken(context)
+                    if (broken) {
+                        Spacer(Modifier.height(10.dp))
+                        AccBrokenBanner()
+                    } else if (showAuto && !accNow) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("\uD83E\uDD16 자동기록이 꺼져 있습니다 \u2014 켜면 요금이 저절로 들어옵니다",
+                            fontSize = 11.sp, color = accent, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable { showAutoSetup = true })
+                    }
                 }
                 if (active) {
                     Spacer(Modifier.height(6.dp))

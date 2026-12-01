@@ -74,12 +74,27 @@ class MeterReceiptActivity : ComponentActivity() {
 
 private data class PlanRow(
     val tripId: Int, val time: String, val platform: String, val route: String,
-    val before: Int, val after: Int, val toll: Int, val flags: List<String>, val rows: String
+    val before: Int, val after: Int, val toll: Int, val flags: List<String>, val rows: String,
+    /* [2026-11-28] 서버가 skip=true 로 준 건은 **계획에 보이되 쓰지 않는다**
+     *  (기사가 직접 넣어둔 호출료·통행료를 덮지 않기 위해서다).
+     *  여태 이 값을 안 읽어서 버튼이 "이대로 23건 기록하기" 라고 했는데
+     *  실제로 바뀌는 건 20건이었다. 숫자가 틀리면 그 화면 전체를 못 믿게 된다. */
+    val skip: Boolean = false,
+    /* ★★ [2026-11-30 대표 지적] "앱이 프로모션이나 미션 호출료를 여기서 잡아줘야 할 것 같은데"
+     *  "터치해서 입력하기가 있어야겠지?"
+     *
+     *  전표가 말하는 금액과 지금 앱 합계를 **숫자로** 들고 있어야 기사가 직접 분류할 수 있다.
+     *  여태는 문자열("13:36 18,500원")뿐이라 차액을 계산할 수도, 보여줄 수도 없었다. */
+    val receiptAmount: Int = 0,
+    val nowSum: Int = 0
 )
 
 private data class Parsed(
     val ok: Boolean,
     val businessDate: String,
+    /* [2026-11-29] 'qr' = 전자영수증 글자를 그대로 읽음 / 'photo' = 사진 판독.
+     *  기사가 어느 길로 읽혔는지 알아야, 숫자가 이상할 때 사진 탓인지 가릴 수 있다. */
+    val source: String = "photo",
     val docJson: String,          // 서버에 그대로 되돌려줄 판독 결과
     val problems: List<String>,   // 검산 실패 사유
     val plan: List<PlanRow>,
@@ -96,21 +111,80 @@ private fun MeterReceiptScreen(userId: String, onClose: () -> Unit) {
     var parsed by remember { mutableStateOf<Parsed?>(null) }
     var done by remember { mutableStateOf<String?>(null) }
 
-    /** 사진 → 1600px/JPEG82 → base64. 비전 모델 권장 해상도. 더 키워도 정확도는 안 오르고 비용만 는다. */
-    fun toB64(uri: Uri): String? = try {
-        val bmp = ctx.contentResolver.openInputStream(uri).use { android.graphics.BitmapFactory.decodeStream(it) }
-        if (bmp == null) null else {
-            val lng = maxOf(bmp.width, bmp.height)
-            val send = if (lng > 1600) {
-                val s = 1600f / lng
-                android.graphics.Bitmap.createScaledBitmap(bmp,
-                    (bmp.width * s).toInt().coerceAtLeast(1), (bmp.height * s).toInt().coerceAtLeast(1), true)
-            } else bmp
-            val bos = java.io.ByteArrayOutputStream()
-            send.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, bos)
-            android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP)
-        }
+    /* ★★ [2026-11-29] **QR 이 보이면 주소를 읽는다.**
+     *
+     *  대표 설명: "미터기 내에서 전자영수증으로 뽑은 거야. 큐알로 열리는 거라."
+     *  미터기가 QR 을 띄우고, 찍으면 웹페이지가 열린다. 우리는 그 **웹페이지를 다시
+     *  사진으로 찍어** 판독하고 있었다 — 오독(80원, 12:07→12:87)과 잘림(430,200원 누락)이
+     *  거기서 나왔다. 주소를 읽어 서버가 글자를 그대로 가져오면 둘 다 사라진다.
+     *
+     *  버튼은 늘리지 않는다. 지금처럼 찍으면 QR 이 있는지 먼저 보고,
+     *  있으면 주소로, 없으면 사진으로 간다(종이 전표는 QR 이 없다).
+     *  zxing 은 이미 들어 있다(명함 QR 만들기에 쓰고 있었다). */
+    fun findReceiptUrl(bmp: android.graphics.Bitmap): String? = try {
+        val w = bmp.width; val h = bmp.height
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        val src = com.google.zxing.RGBLuminanceSource(w, h, px)
+        val bin = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(src))
+        val hints = mapOf(
+            com.google.zxing.DecodeHintType.TRY_HARDER to true,
+            com.google.zxing.DecodeHintType.POSSIBLE_FORMATS to listOf(com.google.zxing.BarcodeFormat.QR_CODE)
+        )
+        val txt = com.google.zxing.MultiFormatReader().decode(bin, hints).text?.trim()
+        if (txt != null && txt.startsWith("https://") && txt.length in 20..500) txt else null
     } catch (e: Exception) { null }
+
+    /** 비트맵 하나 → 1600px/JPEG82 → base64. */
+    fun encodeB64(bmp: android.graphics.Bitmap): String? = try {
+        val lng = maxOf(bmp.width, bmp.height)
+        val send = if (lng > 1600) {
+            val s = 1600f / lng
+            android.graphics.Bitmap.createScaledBitmap(bmp,
+                (bmp.width * s).toInt().coerceAtLeast(1), (bmp.height * s).toInt().coerceAtLeast(1), true)
+        } else bmp
+        val bos = java.io.ByteArrayOutputStream()
+        send.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, bos)
+        android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP)
+    } catch (e: Exception) { null }
+
+    /* ★★ [2026-11-29] **긴 전표는 세로로 잘라 여러 장으로 보낸다.**
+     *
+     *  대표 지적: "종이를 찍는 게 아니라 전자영수증이야. 그림 파일로 저장해서 앱에 넣은 거야."
+     *  맞다. 그래서 사진이 잘린 게 아니었다 — **우리가 줄여서 못 읽게 만든 것**이다.
+     *
+     *  여태 이 함수는 긴 변을 1600px 로 맞췄다. 전표는 세로로 길어서 긴 변이 세로다:
+     *    688x3222(1:4.7) → 341x1600  … 가로 341px, 읽힌다
+     *    688x6000(1:8.7) → 183x1600  … 가로 183px, **숫자가 뭉개진다**
+     *  11/29 저녁 전표(우버 565,100원)가 그랬다. 검산은 "줄 합 134,900 vs 소계 565,100"
+     *  이라고 정확히 말해줬는데, 원인은 사진이 아니라 리사이즈였다.
+     *
+     *  그래서 세로가 가로의 2.2배를 넘으면 **가로:세로 = 1:2 조각**으로 잘라 보낸다.
+     *  조각은 긴 변이 작아 축소되지 않거나 덜 축소되므로 가로 해상도가 살아난다.
+     *  경계에서 줄이 반 잘리는 걸 막으려고 12% 겹쳐 자르고, 겹쳐 나온 같은 줄은
+     *  서버가 콜ID+시각+금액으로 거른다(mergeDocs).
+     *
+     *  조각은 최대 6장까지만 — 그 이상은 비전 호출이 길어져 기사가 기다린다. */
+    fun toB64List(uri: Uri): List<String> = try {
+        val bmp = ctx.contentResolver.openInputStream(uri).use { android.graphics.BitmapFactory.decodeStream(it) }
+        if (bmp == null) emptyList()
+        else if (bmp.height <= bmp.width * 2.2f) listOfNotNull(encodeB64(bmp))
+        else {
+            val pieceH = (bmp.width * 2.0f).toInt().coerceAtLeast(200)
+            val step = (pieceH * 0.88f).toInt().coerceAtLeast(100)
+            val out = ArrayList<String>()
+            var y = 0
+            while (y < bmp.height && out.size < 6) {
+                val h = minOf(pieceH, bmp.height - y)
+                if (h < 60) break
+                val piece = android.graphics.Bitmap.createBitmap(bmp, 0, y, bmp.width, h)
+                encodeB64(piece)?.let { out.add(it) }
+                if (y + h >= bmp.height) break
+                y += step
+            }
+            out
+        }
+    } catch (e: Exception) { emptyList() }
 
     fun post(body: JSONObject): JSONObject? = try {
         val conn = (URL("${Config.SERVER_URL}/api/receipt/meter").openConnection().apply {
@@ -145,7 +219,9 @@ private fun MeterReceiptScreen(userId: String, onClose: () -> Unit) {
                 }
                 plan.add(PlanRow(
                     p.optInt("trip_id"), p.optString("time"), p.optString("platform"), p.optString("route"),
-                    b?.optInt("fare") ?: 0, af?.optInt("fare") ?: 0, af?.optInt("toll") ?: 0, fl, rowTxt.toString()))
+                    b?.optInt("fare") ?: 0, af?.optInt("fare") ?: 0, af?.optInt("toll") ?: 0, fl, rowTxt.toString(),
+                    p.optBoolean("skip", false),
+                    p.optInt("receipt_amount", 0), p.optInt("now_sum", 0)))
             }
         }
         val orph = mutableListOf<String>()
@@ -159,20 +235,34 @@ private fun MeterReceiptScreen(userId: String, onClose: () -> Unit) {
         o.optJSONArray("unmatched")?.let { a ->
             for (i in 0 until a.length()) {
                 val x = a.getJSONObject(i)
-                unm.add("${x.optString("time")}  ${x.optString("platform")}  ${won(x.optInt("fare"))}")
+                /* [2026-11-28] 전표 집계시간 **안**인데 전표에 없으면 미터기를 안 거친 것 =
+                 *  현금이 가장 유력하다. 서버가 cash_candidate 로 표시해준다.
+                 *  대표 지적: "우버 직접결제랑 현금결제는 입력이 하나라 구분이 안 된다."
+                 *  앱 화면으로는 못 가리지만 전표는 가린다 — 섹션이 곧 결제수단이기 때문이다. */
+                val cash = if (x.optBoolean("cash_candidate", false)) "  💵 현금으로 보임" else ""
+                unm.add("${x.optString("time")}  ${x.optString("platform")}  ${won(x.optInt("fare"))}$cash")
             }
         }
-        return Parsed(o.optBoolean("ok", false), o.optString("business_date", ""),
+        return Parsed(o.optBoolean("ok", false), o.optString("business_date", ""), o.optString("source", "photo"),
             o.optJSONObject("doc")?.toString() ?: "", probs, plan, orph, unm)
     }
 
     fun upload(uri: Uri) {
-        busy = true; parsed = null; done = null; status = "전표를 읽는 중… (20초쯤 걸려요)"
+        busy = true; parsed = null; done = null; status = "전표를 읽는 중… (긴 전표는 1분쯤 걸려요)"
         scope.launch {
             val out = withContext(Dispatchers.IO) {
-                val b64 = toB64(uri) ?: return@withContext null
+                val bmp0 = try { ctx.contentResolver.openInputStream(uri).use { android.graphics.BitmapFactory.decodeStream(it) } } catch (e: Exception) { null }
+                val qr = bmp0?.let { findReceiptUrl(it) }
+                val parts = toB64List(uri)
+                if (parts.isEmpty() && qr == null) return@withContext null
                 post(JSONObject().apply {
-                    put("user_id", userId); put("image_b64", b64); put("media_type", "image/jpeg")
+                    put("user_id", userId)
+                    if (qr != null) put("receipt_url", qr)     // QR 이 있으면 글자로 읽는다
+                    if (parts.isNotEmpty()) {
+                        put("image_b64", parts[0])             // 옛 서버 호환 / QR 실패 시 폴백
+                        put("images", org.json.JSONArray(parts))
+                    }
+                    put("media_type", "image/jpeg")
                 })
             }
             busy = false
@@ -185,6 +275,66 @@ private fun MeterReceiptScreen(userId: String, onClose: () -> Unit) {
                 p.plan.isEmpty() -> "${p.businessDate} — 고칠 게 없어요. 이미 다 맞게 들어가 있어요."
                 else -> "${p.businessDate} — 바꿀 내역 ${p.plan.size}건이에요. 확인하고 눌러주세요."
             }
+        }
+    }
+
+    /* ★★ [2026-11-30 대표 지적] "앱이 프로모션이나 미션 호출료를 여기서 잡아줘야 할 것 같은데"
+     *  "1번째 예약이라 10,000원 더 넣어야 하는데 터치해서 입력하기가 있어야겠지?"
+     *
+     *  맞다. 여태 전표 대조는 **앱이 추정하거나 포기**했다. 기사가 "이건 예약콜 10,000원이야"
+     *  라고 말할 자리가 없었다. 예약콜·미션 보상처럼 화면에서 못 읽는 항목은 기사만 안다.
+     *  실측 11/30: 예약콜 10,000원이 통째로 비어 전표와 16,300원이 어긋났다.
+     *
+     *  차액 전액을 고른 항목 하나에 넣는다. 금액까지 쪼개 넣는 건 입력이 길어져서,
+     *  제일 흔한 경우(차액 = 한 항목)를 한 번 눌러 끝내는 쪽을 택했다. */
+    fun classify(row: PlanRow, kind: String, amount: Int, onDone: () -> Unit) {
+        busy = true; status = "넣는 중…"
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    val body = JSONObject().apply {
+                        put("user_id", userId)
+                        if (kind == "통행료") {
+                            put("toll", amount)
+                        } else {
+                            /* 요금(fare)은 건드리지 않는다 — 미터기가 찍은 값이다.
+                             *  추가로 받은 돈만 promo 에 넣고 무엇인지 이름을 남긴다. */
+                            put("promo", amount); put("promo_type", kind)
+                        }
+                    }
+                    val conn = (URL("${Config.SERVER_URL}/api/trips/${row.tripId}").openConnection().apply {
+                        Auth.tok?.let { t -> if (t.isNotBlank()) setRequestProperty("Authorization", "Bearer $t") }
+                    } as HttpURLConnection).apply {
+                        requestMethod = "PUT"
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        doOutput = true; connectTimeout = 15000; readTimeout = 30000
+                    }
+                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                    val code = conn.responseCode
+                    conn.disconnect()
+                    code in 200..299
+                } catch (e: Exception) { false }
+            }
+            busy = false
+            status = if (ok) "" else "넣기 실패 — 다시 시도해주세요."
+            if (ok) { done = "${row.time} 에 ${kind} ${won(amount)} 넣었어요."; onDone() }
+        }
+    }
+
+    /* 분류를 넣은 뒤 계획을 다시 받는다. **사진은 다시 읽지 않는다** —
+     *  판독은 매번 같은 결과를 준다는 보장이 없고(그래서 apply 도 doc 을 되돌려 쓴다),
+     *  여기서 다시 읽으면 기사가 보던 숫자가 눈앞에서 바뀔 수 있다. */
+    fun refreshPlan() {
+        val cur = parsed ?: return
+        scope.launch {
+            val out = withContext(Dispatchers.IO) {
+                post(JSONObject().apply {
+                    put("user_id", userId); put("image_b64", "x")
+                    put("doc", JSONObject(cur.docJson)); put("apply", false)
+                    if (cur.businessDate.isNotBlank()) put("business_date", cur.businessDate)
+                })
+            }
+            if (out != null) parsed = parse(out)
         }
     }
 
@@ -252,24 +402,50 @@ private fun MeterReceiptScreen(userId: String, onClose: () -> Unit) {
                     Spacer(Modifier.height(16.dp))
                     Text(status, fontSize = 14.sp)
                 }
+                parsed?.let { pp ->
+                    if (pp.source == "qr") {
+                        Spacer(Modifier.height(10.dp))
+                        Text("\uD83D\uDD17 전자영수증을 글자 그대로 읽었어요 — 사진 오독이 없습니다.",
+                            fontSize = 12.sp, color = Color(0xFF34D399))
+                    }
+                }
+                /* ★★ [2026-11-29 대표 지적] "화면이 너무 흐려."
+                 *  밝은 카드(연두·연분홍) 위에 **다크 테마의 흰 글자**가 그대로 얹혀 있었다.
+                 *  배경이 밝으니 글자가 묻혀서 거의 안 보였다.
+                 *  밝은 배경을 쓰는 카드는 글자색을 반드시 명시한다. */
                 done?.let {
                     Spacer(Modifier.height(16.dp))
-                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9))) {
-                        Text("✅  $it", Modifier.padding(14.dp), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF14532D))) {
+                        Text("✅  $it", Modifier.padding(14.dp), fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold, color = Color(0xFFD1FAE5))
                     }
                 }
 
                 val p = parsed
                 if (p != null && !p.ok) {
                     Spacer(Modifier.height(12.dp))
-                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFEBEE))) {
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF7F1D1D))) {
                         Column(Modifier.padding(14.dp)) {
-                            Text("검산에 걸렸어요", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("검산에 걸렸어요", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color.White)
                             Spacer(Modifier.height(6.dp))
-                            p.problems.forEach { Text("· $it", fontSize = 13.sp) }
+                            p.problems.forEach { Text("· $it", fontSize = 13.sp, color = Color(0xFFFECACA)) }
                             Spacer(Modifier.height(8.dp))
                             Text("대부분 전표 위아래가 잘려서예요. 총합계부터 마지막 줄까지 한 화면에 들어오게 찍어주세요.",
-                                fontSize = 12.sp, color = Color.Gray)
+                                fontSize = 12.sp, color = Color(0xFFFCA5A5))
+                        }
+                    }
+                }
+
+                /* [2026-11-29] 통과했지만 알려둘 게 있는 경우(경고).
+                 *  실측: 판독기가 한 줄을 80원 더 읽어도 나머지는 다 맞는다.
+                 *  막지 않고 보여만 준다 — 기사가 보고 판단한다. */
+                if (p != null && p.ok && p.problems.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF78350F))) {
+                        Column(Modifier.padding(14.dp)) {
+                            Text("\u26A0\uFE0F 한 가지 알려드려요", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
+                            Spacer(Modifier.height(6.dp))
+                            p.problems.forEach { Text("· $it", fontSize = 13.sp, color = Color(0xFFFDE68A)) }
                         }
                     }
                 }
@@ -282,25 +458,58 @@ private fun MeterReceiptScreen(userId: String, onClose: () -> Unit) {
                                 Text("${r.time}  ${r.platform}", fontSize = 13.sp, color = Color.Gray)
                                 Text(r.route, fontSize = 13.sp)
                                 Spacer(Modifier.height(4.dp))
-                                Text("${won(r.before)}  →  ${won(r.after)}" + if (r.toll > 0) "   (통행료 ${won(r.toll)} 별도)" else "",
-                                    fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                /* skip 인 건은 화살표를 보여주지 않는다 — 안 바뀌는데 바뀌는 것처럼 읽힌다. */
+                                if (r.skip) {
+                                    Text("${won(r.before)}  (그대로 둡니다)", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
+                                } else {
+                                    Text("${won(r.before)}  →  ${won(r.after)}" + if (r.toll > 0) "   (통행료 ${won(r.toll)} 별도)" else "",
+                                        fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                }
                                 Text("전표: ${r.rows}", fontSize = 12.sp, color = Color.Gray)
                                 flagNote(r.flags)?.let {
                                     Spacer(Modifier.height(4.dp))
                                     Text("⚠ $it", fontSize = 12.sp, color = Color(0xFFB26A00))
                                 }
+
+                                /* ★★ [2026-11-30] 전표와 아직 안 맞는 금액을 기사가 직접 분류한다.
+                                 *  앱이 못 읽는 항목(예약콜·미션 보상)은 기사만 안다 — 물어보는 게 맞다.
+                                 *  맞아떨어지는 건에는 아무것도 띄우지 않는다. */
+                                val diff = r.receiptAmount - r.nowSum
+                                if (r.skip && diff > 0 && r.receiptAmount > 0) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Text("전표보다 ${won(diff)} 모자라요 — 무엇으로 넣을까요?",
+                                        fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFDE68A))
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf("예약콜", "호출료", "미션보상", "통행료").forEach { kind ->
+                                            OutlinedButton(
+                                                onClick = { classify(r, kind, diff) { refreshPlan() } },
+                                                enabled = !busy,
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text(kind, fontSize = 11.sp, maxLines = 1) }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                     Button(onClick = { apply() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                        Text("이대로 ${p.plan.size}건 기록하기")
+                        val n = p.plan.count { !it.skip }
+                        val kept = p.plan.size - n
+                        Text(if (kept > 0) "이대로 ${n}건 기록하기  (${kept}건은 그대로 둡니다)"
+                             else "이대로 ${n}건 기록하기")
                     }
                 }
 
                 if (p != null && p.ok && p.orphans.isNotEmpty()) {
                     Spacer(Modifier.height(16.dp))
                     Text("어느 운행에도 못 붙인 전표 줄", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text("앱이 기록을 통째로 놓친 운행일 수 있어요. 직접 추가해주세요.", fontSize = 12.sp, color = Color.Gray)
+                    /* [2026-11-28] 놓친 운행만 여기 오는 게 아니다. 우버 **퀘스트 보상**도 여기 온다.
+                     *  실측 11/28: 13:38 에 두 줄이 찍혔다 — 9,300원(운행)과 10,000원(15회 달성 보상).
+                     *  보상도 콜ID를 달고 전표에 들어오므로, 운행으로 만들면 가짜 운행이 된다.
+                     *  그래서 "운행일 수 있다"고만 말하지 않고 보너스 가능성도 같이 알린다. */
+                    Text("앱이 놓친 운행이거나, 우버 퀘스트·프로모션 보상일 수 있어요.", fontSize = 12.sp, color = Color.Gray)
                     Spacer(Modifier.height(4.dp))
                     p.orphans.forEach { Text("· $it", fontSize = 13.sp) }
                 }

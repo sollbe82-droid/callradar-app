@@ -226,9 +226,25 @@ class MainActivity : ComponentActivity() {
         try { if (BuildConfig.KAKAO_NATIVE_KEY.isNotBlank()) com.kakao.sdk.common.KakaoSdk.init(this, BuildConfig.KAKAO_NATIVE_KEY) } catch (e: Exception) {}
         handleKakaoDeepLink(intent)  // [v12] 카카오 딥링크 로그인 수신
         checkAndStartServices()
-        // [v13] 플로팅 버튼: 사용자가 켜뒀고 권한 있으면 재시작
-        if (getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean("floating_on", false) && isOverlayGranted()) {
-            try { startService(Intent(this, FloatingTripService::class.java)) } catch (e: Exception) {}
+        /* ★★ [2026-11-29 대표 지적] "휴대폰 전원을 껐다 켜면 플로팅 버튼이 자동으로 켜진다.
+         *  이렇게 하면 안 되고, 숨겨져 있다가 운행이 시작되면 자동으로 켜지게 하자."
+         *  이어서: "출근 누르면 뜨게 하는 것도 맞고, 콜이 잡힐 때 자동으로 뜨는 것도 맞아. 둘 다."
+         *
+         *  여태는 floating_on 하나만 보고 **앱이 뜰 때마다** 띄웠다. 그래서 재부팅 직후,
+         *  쉬는 날, 자는 동안에도 남의 앱 위에 버튼이 떠 있었다.
+         *  floating_on 은 "이 기능을 쓰겠다"는 설정이지 "지금 띄워라"가 아니다.
+         *
+         *  이제 **일하는 중일 때만** 띄운다:
+         *    · 출근을 눌렀다(work_start > 0)  → 그때 띄운다
+         *    · 운행이 시작됐다               → 그때 띄운다 (FloatingTripService.showIfWorking)
+         *  퇴근하면 내린다. 설정은 그대로 두므로 다음 출근 때 다시 뜬다. */
+        run {
+            val p0 = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            val wantFloating = p0.getBoolean("floating_on", false)
+            val working = p0.getLong("work_start", 0L) > 0L
+            if (wantFloating && working && isOverlayGranted()) {
+                try { startService(Intent(this, FloatingTripService::class.java)) } catch (e: Exception) {}
+            }
         }
         // 서버 웜업 (슬립 깨우기) — 타임아웃 없으면 무한 대기/소켓 누수
         Thread { try { (URL("${com.callradar.app.Endpoint.base}/api/health").openConnection() as HttpURLConnection).apply { connectTimeout = 8000; readTimeout = 30000 }.getInputStream().close() } catch (e: Exception) {} }.start()
@@ -360,6 +376,9 @@ class MainActivity : ComponentActivity() {
          *  "'나중에'를 두면 대부분 안 고르고, 그 기사에겐 영원히 빈 화면으로 남는다."
          *  기사유형에도 같은 판단을 적용한다. */
         var driverTypeChosen by remember { mutableStateOf(!(prefs.getString("driver_type", "") ?: "").isBlank()) }
+        /* [2026-11-29] 첫 실행에서 **접근성 하나만** 받는다. FirstRunSetup 머리말 참고.
+         *  한 번 지나가면(켰든 '나중에'든) 다시 막지 않는다 — 길을 두 번 막으면 그게 벽이 된다. */
+        var firstRunDone by remember { mutableStateOf(prefs.getBoolean("first_run_setup_done", false)) }
         var isSetupComplete by remember { mutableStateOf(prefs.getBoolean("setup_complete", false) && androidx.core.content.ContextCompat.checkSelfPermission(this@MainActivity, android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
         // [v23] 온보딩 갇힘 해소: 전체화면 권한게이트 제거 → 홈 바로 진입 + 작은 위치권한 팝업. 신규 설치만 1회 노출.
         var showSetupPopup by remember { mutableStateOf(!prefs.getBoolean("setup_complete", false)) }
@@ -371,6 +390,16 @@ class MainActivity : ComponentActivity() {
          *  needHomeBase 는 **서버가 "거점 없음"이라고 답했을 때만** true 가 된다. */
         var homeCity by remember { mutableStateOf(com.callradar.app.HomeBase.city(this@MainActivity)) }
         var needHomeBase by remember { mutableStateOf(false) }
+        /* ★★ [2026-11-29] 거점 팝업을 **첫 운행 뒤로** 미룬다.
+         *  첫 실행을 접근성 하나로 줄여놨는데 그 바로 뒤에 이 팝업이 또 떴다 —
+         *  신규는 결국 화면 두 장을 보고 시작했다.
+         *  거점은 귀로·레이더에 쓰는 값이라 **첫날 없어도 앱이 돌아간다.**
+         *  운행이 한 번이라도 찍힌 뒤에 물으면, 그때는 출발지가 쌓여 있어서 추천까지 된다.
+         *  판단 근거는 세 개 중 하나라도 있으면 "일해본 사람" — 자동기록 운행, 출근 누름, 오늘 매출 캐시.
+         *  (하나만 보면 수동 기록만 하는 기사나, 자동기록 끈 기사가 영원히 안 물린다) */
+        val everWorked = prefs.getLong("last_trip_at", 0L) > 0L ||
+                prefs.getLong("work_start", 0L) > 0L ||
+                prefs.getInt("cache_today_fare", 0) > 0
         when {
             !isLoggedIn -> LoginScreen(onLoginSuccess = { uid, nickname ->
                 prefs.edit().putString(KEY_USER_ID, uid).putString(KEY_NICKNAME, nickname).apply()
@@ -431,17 +460,35 @@ class MainActivity : ComponentActivity() {
                     if (prefs.getString("home_mode", null) == null) e.putString("home_mode", "simple")
                     e.apply(); onboardingDone = true
                 })
-                /* [2026-11-20] 설정 팝업 다섯 개를 하나로 모았다 — SetupAllPopup.
-                 *  온보딩·기사유형·거점·위치권한·자동화가 줄줄이 떴고, 끝이 안 보이니 중간에 빠졌다.
-                 *  한 화면에 네 항목을 펼쳐 놓고 다 채워야 통과한다. */
-                else if (!driverTypeChosen) com.callradar.app.screen.SetupAllPopup(
+                /* ★★ [2026-11-29] 첫 실행은 **접근성 하나만** 받는다.
+                 *
+                 *  실측: 가입 768명 중 운행을 한 건이라도 기록한 사람이 273명(35.5%).
+                 *  495명이 깔고 한 번도 못 썼다. 그런데 한 번 쓴 사람은 D7 유지율 44% 다 —
+                 *  벽은 첫날 하나뿐인데, 그 앞에 SetupAllPopup 이 할 일 여덟 개를 쌓아뒀다
+                 *  (0/4 완료 · 0/4 켜짐). 앱이 뭘 해주는지 보기도 전에 물은 것이다.
+                 *
+                 *  차량유형·사납금은 먼저 받을 이유가 없다 — 688콜 뛴 기사도 비워뒀고
+                 *  (활성 87명 중 74명, 85%) 그래도 앱은 돌았다. 첫 운행이 기록된 뒤
+                 *  홈 머리의 한 줄이 묻는다. 나머지 권한도 쓸 때 묻는다. */
+                else if (!firstRunDone) com.callradar.app.screen.FirstRunSetup(
+                    onDone = {
+                        prefs.edit().putBoolean("first_run_setup_done", true).apply()
+                        firstRunDone = true
+                    }
+                )
+                /* [2026-11-20] 설정 팝업 다섯 개를 하나로 모은 SetupAllPopup.
+                 *  [2026-11-29] **자동으로는 더 이상 띄우지 않는다.**
+                 *  차량유형·사납금은 홈 머리의 한 줄이 매일 묻는다(2026-11-24 에 넣었다).
+                 *  팝업은 한 번이고 헤더는 매일이다 — 그쪽이 실제로 채워진다.
+                 *  이 화면은 더보기에서 "한 번에 다 하기"로 열린다. */
+                else if (false) com.callradar.app.screen.SetupAllPopup(
                     userId = userId,
                     onDone = { driverTypeChosen = true; needHomeBase = false }
                 )
                 /* [2026-11-14] 거점 등록 — 기사유형 다음, 나머지 설정 팝업보다 앞.
                  *  귀로가 기사마다 다른 값이라 이게 없으면 귀로·레이더가 빈 화면으로 남는다.
                  *  서버가 "거점 없음"이라고 답했을 때만 뜬다(네트워크 실패로는 안 뜬다 — 터널에서 잠긴다). */
-                else if (needHomeBase) HomeBasePopup(userId = userId, onPicked = { c ->
+                else if (needHomeBase && everWorked) HomeBasePopup(userId = userId, onPicked = { c ->
                     homeCity = c; needHomeBase = false
                 })
                 else if (showSetupPopup) com.callradar.app.screen.SetupPopup(onFinish = { showSetupPopup = false })

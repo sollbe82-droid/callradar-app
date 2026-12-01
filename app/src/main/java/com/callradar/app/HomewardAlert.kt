@@ -112,6 +112,10 @@ object HomewardAlert {
                  *  이제는 **순위가 하나라도 있으면 띄운다.** 여기 비율은 모르면 안 쓰면 된다.
                  *  둘 다 없을 때만 침묵한다 — 그때는 정말로 해줄 말이 없다. */
                 val ratio = if (hw.isNull("ratio")) -1.0 else hw.optDouble("ratio", -1.0)
+                /* ★ [2026-11-30 대표 지적] 표본이 얇아 비율을 못 내도 **건수는 사실이다.**
+                 *  "4건 중 1건"을 보여준다 — 적다는 사실 자체가 "여기는 서울행이 거의 없다"는 정보다. */
+                val hSample = hw.optInt("sample", 0)
+                val hCount = hw.optInt("count", 0)
                 val city = hw.optString("homeCity", home)
                 val place = j.optString("dest", destName)
 
@@ -123,11 +127,14 @@ object HomewardAlert {
                         val o = arr.optJSONObject(i) ?: continue
                         ranks.add(Rank(
                             o.optString("name", ""), o.optDouble("ratio", 0.0),
-                            o.optInt("fare", 0), o.optDouble("km", -1.0)))
+                            o.optInt("fare", 0), o.optDouble("km", -1.0),
+                            o.optInt("count", 0), o.optInt("sample", 0)))
                     }
                 }
-                if (ratio < 0 && ranks.isEmpty()) return@Thread   // 해줄 말이 하나도 없다
-                ui.post { show(ctx, city, place, ratio, ranks, sec) }
+                /* 기록이 **한 건도** 없고 순위도 없을 때만 침묵한다. 전에는 비율이 없으면
+                 *  (표본 8건 미만) 그냥 닫았는데, 그 동네가 바로 기사가 제일 막막한 곳이었다. */
+                if (ratio < 0 && hSample == 0 && ranks.isEmpty()) return@Thread
+                ui.post { show(ctx, city, place, ratio, ranks, sec, hSample, hCount) }
             } catch (e: Exception) {
                 Log.d(TAG, "귀로알림 실패: ${e.message}")
             }
@@ -139,10 +146,13 @@ object HomewardAlert {
     } catch (e: Exception) { false }
 
     /** 거점행 순위 한 줄. */
-    data class Rank(val name: String, val ratio: Double, val fare: Int, val km: Double)
+    /* sample·count 를 같이 들고 다닌다 — 표본을 숨기면 3건짜리 100% 가 진짜처럼 보인다. */
+    data class Rank(val name: String, val ratio: Double, val fare: Int, val km: Double,
+                    val count: Int = 0, val sample: Int = 0)
 
     private fun show(ctx: Context, city: String, place: String,
-                     ratio: Double, ranks: List<Rank>, sec: Int) {
+                     ratio: Double, ranks: List<Rank>, sec: Int,
+                     hSample: Int = 0, hCount: Int = 0) {
         hide()   // 겹쳐 뜨지 않게
         try {
             val d = ctx.resources.displayMetrics.density
@@ -177,16 +187,18 @@ object HomewardAlert {
                 gravity = Gravity.CENTER
             })
             if (ranks.isEmpty()) {
-                // 순위를 못 냈다(주변 20km에 표본 8건 넘는 동네가 없다) → 여기 비율만.
+                // 순위를 못 냈다(주변 20km에 표본 3건 넘는 동네가 없다) → 여기 숫자만.
                 box.addView(TextView(ctx).apply {
-                    text = "${trimRatio(ratio)}%"
-                    setTextColor(Color.WHITE)
-                    textSize = 34f
+                    /* ★ 비율을 못 내면 건수를 크게 쓴다. '0%' 나 빈 칸보다 "4건중1" 이 정확하다. */
+                    text = if (ratio >= 0) "${trimRatio(ratio)}%" else "${hSample}건중 ${hCount}"
+                    setTextColor(if (ratio >= 0) Color.WHITE else Color.parseColor("#FCD34D"))
+                    textSize = if (ratio >= 0) 34f else 26f
                     gravity = Gravity.CENTER
                     setPadding(0, (8 * d).toInt(), 0, (8 * d).toInt())
                 })
                 box.addView(TextView(ctx).apply {
-                    text = "$place · 주변 추천할 데이터 없음"
+                    text = if (ratio >= 0) "$place · 주변 추천할 데이터 없음"
+                           else "$place · 표본이 적어 비율은 못 냅니다"
                     setTextColor(Color.parseColor("#9CA3AF"))
                     textSize = 12f
                     gravity = Gravity.CENTER
@@ -196,9 +208,15 @@ object HomewardAlert {
                 ranks.forEachIndexed { i, r ->
                     box.addView(TextView(ctx).apply {
                         val f = if (r.fare > 0) "  " + man(r.fare) else ""
-                        val k = if (r.km >= 0) "  " + trimRatio(r.km) + "km" else ""
+                        /* ★ [2026-11-30 대표 실측] 콜이 뜨는 범위는 5km, 10km 는 희박.
+                         *  5km 를 넘으면 km 뒤에 ? 를 붙여 "먼 쪽"임을 알린다. */
+                        val k = if (r.km >= 0) "  " + trimRatio(r.km) + "km" + (if (r.km > 5) "?" else "") else ""
+                        /* ★ 표본 8건 미만은 비율 대신 건수. 3건 중 3건을 '100%' 로 띄우면
+                         *  기사가 그 숫자를 믿고 20km 를 간다. 같은 사실을 거짓말 안 되는 모양으로. */
+                        val num = if (r.sample >= 8) trimRatio(r.ratio) + "%"
+                                  else r.sample.toString() + "건중" + r.count
                         text = medals.getOrElse(i) { "·" } + " " + r.name +
-                                "   " + trimRatio(r.ratio) + "%" + f + k
+                                "   " + num + f + k
                         setTextColor(if (i == 0) Color.WHITE else Color.parseColor("#D1D5DB"))
                         textSize = if (i == 0) 18f else 15f
                         gravity = Gravity.CENTER
@@ -208,6 +226,7 @@ object HomewardAlert {
                 box.addView(TextView(ctx).apply {
                     // 여기 비율을 모르면(표본 부족) 아는 척하지 않는다. 자리 이름만 적는다.
                     text = if (ratio >= 0) "여기($place) ${trimRatio(ratio)}%"
+                           else if (hSample > 0) "여기($place) ${hSample}건중 ${hCount}"
                            else "여기($place) 기록 없음"
                     setTextColor(Color.parseColor("#9CA3AF"))
                     textSize = 11f
