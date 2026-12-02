@@ -239,6 +239,13 @@
             <receiver android:name=".TestPopupReceiver" android:exported="true">
             <intent-filter><action android:name="com.callradar.app.TEST_HOMEWARD" /></intent-filter>
         </receiver>
-    </application>
+    
+        <!-- [2026-12-02] 접근성이 죽은 채로 오래 있는 걸 줄이는 깨우기 알람.
+             실측 60일: ACC_KILL 1,350건/78명, 공백 중앙값 202분, 근무 중 33.6%.
+             포그라운드 서비스로 막는 길은 닫혀 있다(위치 타입은 근무 중에만 쓰기로
+             신고했고, specialUse 는 심사에서 막힌 이력). 그래서 15분마다 깨워
+             죽어 있던 시간을 줄인다. 알림 없음, 권한 추가 없음. -->
+        <receiver android:name=".AccKeepAliveReceiver" android:exported="false" />
+</application>
 
 </manifest>

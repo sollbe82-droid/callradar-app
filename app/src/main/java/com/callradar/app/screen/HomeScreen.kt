@@ -703,11 +703,21 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
             // [v19] 급여명세서 기반 월 고정 공제 (기본급 +, 4대보험/조합비/기타공제 −) — 법인만
             // payZeroNet: 실급여 0(기본급 명목상·도급/전차금제) → 명세서는 홈 실수령에 0 기여, 도급 초과수익만 반영
             val payZeroNet = prefs.getBoolean("pay_zero_net", false)
-            val payActive = isCorporate && !payZeroNet
-            val payBase = if (payActive) prefs.getInt("pay_base", 0) else 0
-            val payIns = if (payActive) prefs.getInt("pay_insurance", 0) else 0
-            val payUnion = if (payActive) prefs.getInt("pay_union", 0) else 0
-            val payOther = if (payActive) prefs.getInt("pay_other_deduct", 0) else 0
+            /* ★★ [2026-12-02] **기본급이 명목인 것과 공제가 실제인 것은 별개다.**
+             *
+             *  여태 payZeroNet 하나로 기본급·공제를 통째로 껐다. 도급 기사는 기본급이
+             *  명목(4대보험 산정용)이라 끄는 게 맞지만, **공제는 실제로 빠진다.**
+             *
+             *  대표 2026년 10월 명세서(다연상운)가 그걸 보여준다:
+             *    발생금액 6,177,548 − 공제계 868,307 + 부가세 747,607 = 차인지급액 6,056,847
+             *  공제계 868,307 은 명목이 아니라 실제로 통장에서 빠진 돈이다.
+             *  이걸 0 으로 두면 실수령이 그만큼 **많게** 나온다 — 틀린 방향으로 틀린다.
+             *
+             *  그래서 스위치를 나눈다: 기본급만 명목 처리하고, 공제는 법인이면 그대로 뺀다. */
+            val payBase = if (isCorporate && !payZeroNet) prefs.getInt("pay_base", 0) else 0
+            val payIns = if (isCorporate) prefs.getInt("pay_insurance", 0) else 0
+            val payUnion = if (isCorporate) prefs.getInt("pay_union", 0) else 0
+            val payOther = if (isCorporate) prefs.getInt("pay_other_deduct", 0) else 0
             val payNominalBase = if (isCorporate && payZeroNet) prefs.getInt("pay_base", 0) else 0  // 명목 기본급(표시용)
             // 기사 실수령: 현금 미납부면 발생액 + 현금(내 몫) + 기본급 − 4대보험 − 조합비 − 기타공제 (실급여0이면 명세서 0 기여)
             val takeHome = (if (isCorporate && !cashToCompany) netIncome + monthCash else netIncome) + monthTip - personalExpense - miscExpense + payBase - payIns - payUnion - payOther
@@ -2128,9 +2138,43 @@ fun AutoRecordSetupDialog(context: Context, onDone: () -> Unit) {
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("⑤ 삼성 필수: 배터리 '제한 없음'", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = AppTheme.text)
-                            Text("연 화면에서 '배터리' → '제한 없음' 선택 (삼성은 이게 핵심)", fontSize = 11.sp, color = Color.Gray)
+                            Text("열린 화면에서 '배터리' → '제한 없음' 선택", fontSize = 11.sp, color = Color.Gray)
                         }
                         TextButton(onClick = { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)) }) { Text("열기") }
+                    }
+                    /* ★★ [2026-12-02] **'절전 모드로 전환하지 않을 앱'은 ⑤와 다른 설정이다.**
+                     *
+                     *  ⑤(앱 정보 > 배터리 > 제한 없음)는 이미 안내하고 있었는데도 죽는다.
+                     *  실측 60일: ACC_KILL 1,350건 / 78명. 되살아난 시각이 05~06시(102건)와
+                     *  21시(49건)에 몰린다. 새벽 집중은 **밤새 재워뒀다 깨어나는** 모양이고,
+                     *  그건 One UI 의 '잠자는 앱'이 하는 일이다. ⑤로는 안 막힌다.
+                     *
+                     *  이 설정은 API 로 상태를 읽을 수 없어 ✅ 표시를 못 한다. 그래서 항상 띄운다.
+                     *  화면을 여는 인텐트도 기종·버전마다 달라서, 알려진 것들을 차례로 시도하고
+                     *  다 실패하면 배터리 설정으로 보낸 뒤 경로를 글로 알려준다 —
+                     *  **열리지 않는 버튼보다 읽을 수 있는 길 안내가 낫다.** */
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Text("🌙", fontSize = 18.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("⑥ 삼성 필수: '절전 모드로 전환하지 않을 앱'", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF59E0B))
+                            Text("설정 → 배터리 → 백그라운드 사용 제한 → '절전 모드로 전환하지 않을 앱'에 콜레이더 추가. ⑤와 다른 설정이고, 이게 없으면 밤새 자동기록이 꺼집니다", fontSize = 11.sp, color = Color.Gray)
+                        }
+                        TextButton(onClick = {
+                            val tries = listOf(
+                                android.content.ComponentName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"),
+                                android.content.ComponentName("com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity"),
+                                android.content.ComponentName("com.samsung.android.sm", "com.samsung.android.sm.ui.battery.BatteryActivity"),
+                            )
+                            var opened = false
+                            for (cn in tries) {
+                                try {
+                                    context.startActivity(Intent().setComponent(cn).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    opened = true; break
+                                } catch (e: Exception) {}
+                            }
+                            if (!opened) open(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS))
+                        }) { Text("열기") }
                     }
                 }
                 Spacer(Modifier.height(4.dp))

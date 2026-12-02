@@ -91,9 +91,22 @@ object LpgSettle {
         // 월급제는 회사가 낸다 — 영수증이 있더라도 내 부담은 0 이다.
         if (payer == LpgPayer.SALARY) return LpgResult(payer, liters, receipt, 0, 0, 0)
 
-        // 회사 할인은 법인(도급·조합)에만 있다. 개인택시에 깎아줄 회사가 없다.
-        val disc = if (payer == LpgPayer.TAKEUP || payer == LpgPayer.UNION)
-            (liters * p.getInt("lpg_disc_per_l", 0)).toInt() else 0
+        /* 회사 할인은 법인(도급·조합)에만 있다. 개인택시에 깎아줄 회사가 없다.
+         *
+         * ★★ [2026-12-02] **회사 정산 단가**를 넣는 길을 하나 더 둔다.
+         *  대표: "저번 달에 1,050원으로 계산이 됐어. 경감 9% 빼고 고정 1,050원으로 넣으면 될 것 같아."
+         *
+         *  다연상운은 지정 충전소에서 넣고 회사가 **고정 단가**로 정산한다. 11월 영수증 단가는
+         *  1,244원인데 회사는 1,050원으로 친다. 이걸 '리터당 할인 194원'으로 적을 수도 있지만
+         *  그러면 **충전소 단가가 바뀌는 달마다 194가 틀린 값이 된다** — 할인은 차액이라
+         *  고정이 아니기 때문이다. 고정인 건 회사 단가 쪽이다. 그래서 단가를 그대로 받는다.
+         *  (리터당 할인을 쓰던 기사는 그대로 쓴다. 기존 설정은 건드리지 않는다.) */
+        val fixedPrice = p.getInt("lpg_fixed_price", 0)
+        val useFixed = (p.getString("lpg_calc_mode", "disc") ?: "disc") == "fixed" && fixedPrice > 0
+        val disc = if (payer == LpgPayer.TAKEUP || payer == LpgPayer.UNION) {
+            if (useFixed) (receipt - liters * fixedPrice).toInt().coerceAtLeast(0)
+            else (liters * p.getInt("lpg_disc_per_l", 0)).toInt()
+        } else 0
 
         val refund = if ((p.getString("lpg_refund_mode", "percent") ?: "percent") == "perliter")
             (liters * p.getInt("lpg_refund_per_l", 0)).toInt()
@@ -111,6 +124,8 @@ fun LpgSettlementDialog(liters: Double, receipt: Int, onDismiss: () -> Unit) {
     val green = Color(0xFF10B981); val red = Color(0xFFEF4444)
 
     var payer by remember { mutableStateOf(LpgSettle.payerOf(ctx)) }
+    var calcMode by remember { mutableStateOf(prefs.getString("lpg_calc_mode", "disc") ?: "disc") }
+    var fixedPrice by remember { mutableStateOf(prefs.getInt("lpg_fixed_price", 0).let { if (it > 0) it.toString() else "" }) }
     var discPerL by remember { mutableStateOf(prefs.getInt("lpg_disc_per_l", 0).let { if (it > 0) it.toString() else "" }) }
     var refundMode by remember { mutableStateOf(prefs.getString("lpg_refund_mode", "percent") ?: "percent") }
     var refundRate by remember { mutableStateOf(prefs.getInt("lpg_refund_rate", 0).let { if (it > 0) it.toString() else "" }) }
@@ -118,7 +133,11 @@ fun LpgSettlementDialog(liters: Double, receipt: Int, onDismiss: () -> Unit) {
 
     // 미리보기는 저장 전 값으로 계산한다 — 넣으면서 바로 결과가 보여야 한다.
     val d = discPerL.toIntOrNull() ?: 0
-    val discount = if (payer == LpgPayer.TAKEUP || payer == LpgPayer.UNION) (liters * d).toInt() else 0
+    val fp = fixedPrice.toIntOrNull() ?: 0
+    val isCo = payer == LpgPayer.TAKEUP || payer == LpgPayer.UNION
+    val discount = if (!isCo) 0
+        else if (calcMode == "fixed" && fp > 0) (receipt - liters * fp).toInt().coerceAtLeast(0)
+        else (liters * d).toInt()
     val refund = if (refundMode == "perliter") (liters * (refundPerL.toIntOrNull() ?: 0)).toInt()
                  else receipt * (refundRate.toIntOrNull() ?: 0) / 100
     val net = if (payer == LpgPayer.SALARY) 0 else (receipt - discount - refund).coerceAtLeast(0)
@@ -126,6 +145,8 @@ fun LpgSettlementDialog(liters: Double, receipt: Int, onDismiss: () -> Unit) {
     fun save() {
         prefs.edit()
             .putString("lpg_payer", payer.key)
+            .putString("lpg_calc_mode", calcMode)
+            .putInt("lpg_fixed_price", (fixedPrice.toIntOrNull() ?: 0).coerceIn(0, 9999))
             .putInt("lpg_disc_per_l", (discPerL.toIntOrNull() ?: 0).coerceIn(0, 9999))
             .putString("lpg_refund_mode", refundMode)
             .putInt("lpg_refund_rate", (refundRate.toIntOrNull() ?: 0).coerceIn(0, 100))
@@ -179,17 +200,46 @@ fun LpgSettlementDialog(liters: Double, receipt: Int, onDismiss: () -> Unit) {
                     }
                 } else {
                     // ③ 회사 할인 — 법인에만 있다
-                    if (payer == LpgPayer.TAKEUP || payer == LpgPayer.UNION) {
-                        Text("리터당 할인 (회사 월 정산)", fontSize = 13.sp, color = muted)
-                        OutlinedTextField(
-                            value = discPerL, onValueChange = { discPerL = it.filter { c -> c.isDigit() }.take(4) },
-                            label = { Text("원/L", color = muted) }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Color(0xFF374151), focusedTextColor = AppTheme.text, unfocusedTextColor = AppTheme.text)
-                        )
-                        if (d > 500) Text("리터당 할인이 500원을 넘습니다. 월 총액을 적으신 건 아닌가요?",
-                            color = red, fontSize = 11.sp)
+                    if (isCo) {
+                        /* ★ 회사가 깎아주는 방식은 둘이다. 기사가 아는 대로 적게 한다.
+                         *   · 정산 단가: "회사는 1,050원으로 쳐준다" — 충전소 단가가 변해도 안 틀어진다
+                         *   · 리터당 할인: "리터당 얼마 깎아준다" */
+                        Text("회사가 어떻게 깎아주나", fontSize = 13.sp, color = muted)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterChip(selected = calcMode == "fixed", onClick = { calcMode = "fixed" },
+                                label = { Text("정산 단가 (원/L)", fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = accent, selectedLabelColor = Color.Black, containerColor = AppTheme.surface2, labelColor = muted))
+                            FilterChip(selected = calcMode != "fixed", onClick = { calcMode = "disc" },
+                                label = { Text("리터당 할인", fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(selectedContainerColor = accent, selectedLabelColor = Color.Black, containerColor = AppTheme.surface2, labelColor = muted))
+                        }
+                        if (calcMode == "fixed") {
+                            OutlinedTextField(
+                                value = fixedPrice, onValueChange = { fixedPrice = it.filter { c -> c.isDigit() }.take(4) },
+                                label = { Text("회사 정산 단가 (원/L)", color = muted) }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Color(0xFF374151), focusedTextColor = AppTheme.text, unfocusedTextColor = AppTheme.text)
+                            )
+                            if (liters > 0 && receipt > 0) {
+                                val paid = (receipt / liters).toInt()
+                                Text("이번 달 충전소 단가는 ${String.format("%,d", paid)}원/L 였습니다" +
+                                     (if (fp > 0) " → 회사 단가로 치면 ${String.format("%,d", (liters * fp).toInt())}원" else ""),
+                                    fontSize = 11.sp, color = muted)
+                            }
+                            if (fp > 0 && liters > 0 && fp * liters > receipt)
+                                Text("회사 단가가 충전소 단가보다 높습니다. 숫자를 다시 봐주세요.", color = red, fontSize = 11.sp)
+                        } else {
+                            OutlinedTextField(
+                                value = discPerL, onValueChange = { discPerL = it.filter { c -> c.isDigit() }.take(4) },
+                                label = { Text("원/L", color = muted) }, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = accent, unfocusedBorderColor = Color(0xFF374151), focusedTextColor = AppTheme.text, unfocusedTextColor = AppTheme.text)
+                            )
+                            if (d > 500) Text("리터당 할인이 500원을 넘습니다. 월 총액을 적으신 건 아닌가요?",
+                                color = red, fontSize = 11.sp)
+                        }
                     }
 
                     // ④ 보조금·환급 — 퍼센트냐 리터당이냐를 **기사가 고른다**
@@ -224,7 +274,10 @@ fun LpgSettlementDialog(liters: Double, receipt: Int, onDismiss: () -> Unit) {
                     HorizontalDivider(color = Color(0xFF374151))
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Line("영수증 합계", "-${String.format("%,d", receipt)}원", red)
-                        if (discount > 0) Line("할인 (${d} × ${String.format("%.1f", liters)}L)", "+${String.format("%,d", discount)}원", green)
+                        if (discount > 0) Line(
+                            if (calcMode == "fixed" && fp > 0) "회사 단가 ${String.format("%,d", fp)}원/L 로 정산"
+                            else "할인 (${d} × ${String.format("%.1f", liters)}L)",
+                            "+${String.format("%,d", discount)}원", green)
                         if (refund > 0) Line(
                             if (refundMode == "perliter") "보조금 (${refundPerL.ifBlank { "0" }} × ${String.format("%.1f", liters)}L)"
                             else "환급 (${refundRate.ifBlank { "0" }}%)",

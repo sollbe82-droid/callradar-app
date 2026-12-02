@@ -1246,6 +1246,91 @@ private fun CalendarView(userId: String) {
                             Text("위 'LPG 정산'을 눌러 회사 할인·보조금을 넣으면 실부담이 계산됩니다", fontSize = 10.sp, color = muted)
                         }
                     }
+                    /* ★★ [2026-12-02] **월별 정산에 사납금·명세서 공제·실수령을 넣는다.**
+                     *
+                     *  여태 이 표는 매출과 지출에서 끝났다. 도급 기사에게 그건 '남은 돈'이 아니다 —
+                     *  사납금을 안 뺐기 때문이다. 홈에 실수령이 있긴 하지만 홈은 **이번 달만** 본다.
+                     *  지난달이 궁금해 월별로 넘어오면 정작 제일 중요한 숫자가 없었다.
+                     *
+                     *  ★ 홈과 다른 점이 하나 있다. 홈의 연료비는 '하루 연료비 × 일수' 추정이고
+                     *    여기는 **그 달 실제 영수증 합계**를 쓴다. 지난달은 이미 끝난 달이라
+                     *    추정할 이유가 없다. (2026-11 실측: 추정 660,525원 / 실제 1,532,445원 —
+                     *    87만원이 벌어졌다. 추정이 틀린 건 10월 가스 기록이 비어서다.)
+                     *
+                     *  ★ 기본은 접어 둔다. 접힌 줄엔 결과 한 줄만, 펼치면 그 숫자가 어떻게 나왔는지.
+                     *    대표: "접기 기능을 해도 되지 않을까 그럴 때는." */
+                    if (monthDriverType == "corporate" && totalFare > 0) {
+                        var payOpen by remember(yearMonth) { mutableStateOf(false) }
+                        val dailySanap = monthPrefs.getInt("daily_sanap", 0)
+                        val fullDays   = monthPrefs.getInt("work_days", 25)
+                        val leave      = monthPrefs.getInt("annual_leave", 0)
+                        val cashToCo   = monthPrefs.getBoolean("cash_to_company", false)
+                        val workedDays = dailyMap.values.count { it.totalFare > 0 }
+                        val sanapDays  = (fullDays - leave).coerceAtLeast(0)
+                        /* 사납금은 만근일까지만 — 26일째부터는 더 안 낸다(그 날 매출은 기사 몫).
+                         *  일한 날이 만근에 못 미치면 그만큼만 센다(월초에 과다 마이너스 방지). */
+                        val billDays   = if (workedDays > 0) workedDays.coerceAtMost(sanapDays) else 0
+                        val sanapTotal = dailySanap * billDays
+                        val lpgNet     = if (monthLpgAmount > 0)
+                            com.callradar.app.screen.LpgSettle.compute(ctx, monthLpgLiters, monthLpgAmount).net else 0
+                        val otherExp   = (totalDayExpense - monthLpgAmount).coerceAtLeast(0)
+                        val companyRev = if (cashToCo) totalFare else totalCard
+                        val paid       = companyRev - sanapTotal - lpgNet - otherExp
+                        /* 명세서 공제. 도급은 **기본급만** 명목(실수령 0 기여)이고,
+                         *  4대보험·조합비·기타공제는 실제로 빠진다. 홈과 같은 규칙이다
+                         *  (2026-10 명세서: 공제계 868,307 은 통장에서 실제로 나간 돈). */
+                        val payZero = monthPrefs.getBoolean("pay_zero_net", false)
+                        val pb = if (payZero) 0 else monthPrefs.getInt("pay_base", 0)
+                        val pi = monthPrefs.getInt("pay_insurance", 0)
+                        val pu = monthPrefs.getInt("pay_union", 0)
+                        val po = monthPrefs.getInt("pay_other_deduct", 0)
+                        val hasSlip  = (pb + pi + pu + po) > 0
+                        val takeHome = paid + (if (cashToCo) 0 else totalCash) + pb - pi - pu - po
+
+                        HorizontalDivider(color = AppTheme.surface2, modifier = Modifier.padding(vertical = 4.dp))
+                        Row(modifier = Modifier.fillMaxWidth().clickable { payOpen = !payOpen }.padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column {
+                                Text(if (hasSlip) "예상 실수령" else "예상 실수령 (명세서 전)", fontSize = 12.sp, color = muted)
+                                if (dailySanap <= 0) Text("사납금을 넣으면 정확해집니다", fontSize = 10.sp, color = accent)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("${String.format("%,d", takeHome)}원", fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                                    color = if (takeHome >= 0) green else red)
+                                Text(if (payOpen) "  ▴" else "  ▾", fontSize = 13.sp, color = muted)
+                            }
+                        }
+                        if (payOpen) {
+                            @Composable fun L(label: String, value: Int, sign: String, color: Color, small: Boolean = false) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(label, fontSize = if (small) 11.sp else 12.sp, color = muted)
+                                    Text("$sign${String.format("%,d", value)}원", fontSize = if (small) 12.sp else 13.sp,
+                                        fontWeight = FontWeight.Bold, color = color)
+                                }
+                            }
+                            L(if (cashToCo) "총매출" else "카드/플랫폼 매출", companyRev, "", Color(0xFF60A5FA))
+                            L("사납금 (${String.format("%,d", dailySanap)} × ${billDays}일)", sanapTotal, "-", red)
+                            if (lpgNet > 0) L("LPG 실부담", lpgNet, "-", red)
+                            if (otherExp > 0) L("그 밖의 지출", otherExp, "-", red)
+                            HorizontalDivider(color = AppTheme.surface2, modifier = Modifier.padding(vertical = 2.dp))
+                            L("회사 지급액", paid, "", AppTheme.text)
+                            if (!cashToCo && totalCash > 0) L("현금 (내 몫)", totalCash, "+", Color(0xFFFBBF24))
+                            if (hasSlip) {
+                                if (pb > 0) L("기본급", pb, "+", green, true)
+                                if (pi > 0) L("4대보험", pi, "-", red, true)
+                                if (pu > 0) L("조합비", pu, "-", red, true)
+                                if (po > 0) L("기타공제", po, "-", red, true)
+                            } else if (!payZero) {
+                                Text("설정 > 급여에 명세서를 넣으면 4대보험·조합비까지 빼고 보여줍니다",
+                                    fontSize = 10.sp, color = accent)
+                            }
+                            HorizontalDivider(color = AppTheme.surface2, modifier = Modifier.padding(vertical = 2.dp))
+                            L("예상 실수령", takeHome, "", if (takeHome >= 0) green else red)
+                            if (workedDays > billDays) Text(
+                                "사납금은 만근 ${sanapDays}일까지만 셉니다 — ${workedDays}일 일하셨습니다",
+                                fontSize = 10.sp, color = muted)
+                        }
+                    }
                 }
             }
             Row(modifier = Modifier.fillMaxWidth()) { listOf("일","월","화","수","목","금","토").forEachIndexed { i, d -> Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) { Text(d, fontSize = 11.sp, color = if (i == 0) Color(0xFFEF4444) else if (i == 6) Color(0xFF60A5FA) else muted, fontWeight = FontWeight.Bold) } } }

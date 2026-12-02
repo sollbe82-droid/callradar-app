@@ -116,25 +116,50 @@ object HomeBase {
     }
 
     /** 도별 거점 목록. 서버가 geo_cache 에 실제로 있는 시만 준다(코드에 박은 목록이 아니다). */
-    fun cities(onResult: (List<Pair<String, List<String>>>) -> Unit) {
+    fun cities(onResult: (List<Pair<String, List<String>>>) -> Unit) = citiesEx { list, _ -> onResult(list) }
+
+    /* ★★ [2026-12-02] **기사 1189 — "내 거점 누르는데 아무것도 반응 안 해서 못 넘어간다."**
+     *
+     *  원인은 두 겹이었다.
+     *   ① 서버 /api/home/cities 가 24초 걸렸다(매번 통계를 다시 셌다). 아래 readTimeout 이
+     *      20초라 **항상** 타임아웃이었다. → 서버는 캐시를 넣어 157ms 로 고쳤다.
+     *   ② 그런데 앱은 실패를 **빈 목록**으로 돌려줬다. 팝업은 "목록을 불러오는 중…" 을
+     *      영원히 띄우고, 이 팝업은 닫을 수도 없다(거점을 골라야 끝나게 만들었다).
+     *      즉 **한 번 실패하면 앱이 거기서 잠긴다.** 1189 가 본 화면이 그것이다.
+     *
+     *  서버만 고치면 이번 건은 지나가지만, 다음에 서버가 한 번 느려지면 똑같이 잠긴다.
+     *  그래서 앱 쪽도 막는다 — 재시도 1회, 넉넉한 타임아웃, 한 번 받은 목록은 들고 있기,
+     *  그리고 **실패를 실패라고 알려주기**(빈 목록과 구분). 팝업은 그걸 받아 버튼을 띄운다. */
+    @Volatile private var cached: List<Pair<String, List<String>>> = emptyList()
+
+    fun citiesEx(onResult: (List<Pair<String, List<String>>>, Boolean) -> Unit) {
+        cached.takeIf { it.isNotEmpty() }?.let { onResult(it, true); return }
         Thread {
-            try {
-                val conn = (URL("$SERVER/api/home/cities").openConnection() as HttpURLConnection)
-                    .apply { connectTimeout = 8000; readTimeout = 20000 }
-                val j = JSONObject(conn.inputStream.bufferedReader().readText())
-                conn.disconnect()
-                val prov = j.optJSONObject("provinces") ?: JSONObject()
-                val out = mutableListOf<Pair<String, List<String>>>()
-                for (k in prov.keys()) {
-                    val arr = prov.optJSONArray(k) ?: continue
-                    val list = mutableListOf<String>()
-                    for (i in 0 until arr.length()) {
-                        arr.optJSONObject(i)?.optString("city", "")?.let { if (it.isNotBlank()) list.add(it) }
+            var last: Exception? = null
+            for (attempt in 0..1) {                       // 한 번 더 해본다 — 콜드스타트 한 번에 걸리는 일이 잦다
+                try {
+                    val conn = (URL("$SERVER/api/home/cities").openConnection() as HttpURLConnection)
+                        .apply { connectTimeout = 10000; readTimeout = 30000 }
+                    val j = JSONObject(conn.inputStream.bufferedReader().readText())
+                    conn.disconnect()
+                    val prov = j.optJSONObject("provinces") ?: JSONObject()
+                    val out = mutableListOf<Pair<String, List<String>>>()
+                    for (k in prov.keys()) {
+                        val arr = prov.optJSONArray(k) ?: continue
+                        val list = mutableListOf<String>()
+                        for (i in 0 until arr.length()) {
+                            arr.optJSONObject(i)?.optString("city", "")?.let { if (it.isNotBlank()) list.add(it) }
+                        }
+                        if (list.isNotEmpty()) out.add(k to list)
                     }
-                    if (list.isNotEmpty()) out.add(k to list)
-                }
-                onResult(out.sortedBy { it.first })
-            } catch (e: Exception) { onResult(emptyList()) }
+                    val sorted = out.sortedBy { it.first }
+                    if (sorted.isNotEmpty()) cached = sorted
+                    onResult(sorted, true)
+                    return@Thread
+                } catch (e: Exception) { last = e; Thread.sleep(1200) }
+            }
+            android.util.Log.e("HomeBase", "cities 실패: ${last?.message}")
+            onResult(emptyList(), false)                  // false = 못 받았다. 빈 목록과 다르다.
         }.start()
     }
 

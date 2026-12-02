@@ -21,12 +21,17 @@ object BackupSync {
     private val INT_KEYS = listOf(
         "pay_base", "pay_insurance", "pay_union", "pay_other_deduct",
         "daily_sanap", "work_days", "annual_leave", "profit_share", "lpg_refund_rate",
-        "lpg_price", "lpg_daily", "gas_fixed", "lpg_daily_cost", "lpg_subsidy", "day_start_hour"
+        "lpg_price", "lpg_daily", "gas_fixed", "lpg_daily_cost", "lpg_subsidy", "day_start_hour",
+        /* ★ [2026-12-02] LPG 정산 설정이 통째로 빠져 있었다. 기기를 바꾸면 '회사가 얼마나
+         *  깎아주나'가 사라지고, 그러면 실수령이 조용히 틀린 값이 된다 — 가스는 도급 기사
+         *  지출의 거의 전부다. lpg_refund_rate 하나만 올라가고 나머지는 안 올라갔다. */
+        "lpg_disc_per_l", "lpg_refund_per_l", "lpg_fixed_price"
     )
     private val FLOAT_KEYS = listOf("gas_reduction_f", "fee_kakao", "fee_uber", "fee_tmoney")
     private val BOOL_KEYS = listOf("pay_zero_net", "cash_to_company")
     // [v43] work_session_log(과거 근무세션 요약 리스트) 추가 — 기기·스토어 바꿔도 지난 근무기록 유지(로컬전용이던 것 서버백업).
-    private val STRING_KEYS = listOf("driver_type", "affiliation", "fuel_type", "gas_method", "active_company", "active_profile", "work_session_log")
+    private val STRING_KEYS = listOf("driver_type", "affiliation", "fuel_type", "gas_method", "active_company", "active_profile", "work_session_log",
+        "lpg_payer", "lpg_refund_mode", "lpg_calc_mode")   // ★ [2026-12-02] 위 INT_KEYS 주석 참조
 
     private fun uid(ctx: Context): String? =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("user_id", null)

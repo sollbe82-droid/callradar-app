@@ -636,7 +636,19 @@ class MainActivity : ComponentActivity() {
         var openProvince by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
         var err by remember { mutableStateOf("") }
-        LaunchedEffect(Unit) { com.callradar.app.HomeBase.cities { provinces = it } }
+        /* ★★ [2026-12-02] 기사 1189 — 목록을 못 받으면 이 팝업에서 영영 못 빠져나왔다.
+         *  닫을 수 없는 팝업이라 "불러오는 중…" 이 곧 앱이 멈춘 것이었다.
+         *  이제 상태를 셋으로 나눈다: 로딩 / 받음 / 실패. 실패면 다시 시도와 직접 입력을 준다. */
+        var loadState by remember { mutableStateOf(0) }   // 0=로딩 1=받음 2=실패
+        var reload by remember { mutableStateOf(0) }
+        var manualCity by remember { mutableStateOf("") }
+        LaunchedEffect(reload) {
+            loadState = 0
+            com.callradar.app.HomeBase.citiesEx { list, ok ->
+                provinces = list
+                loadState = if (ok && list.isNotEmpty()) 1 else 2
+            }
+        }
 
         androidx.compose.ui.window.Dialog(
             onDismissRequest = { /* 닫기 없음 — 거점을 골라야 끝난다 */ },
@@ -699,8 +711,41 @@ class MainActivity : ComponentActivity() {
 
                     Text("또는 목록에서 고르기", fontSize = 12.sp, color = muted, modifier = Modifier.padding(top = 16.dp, bottom = 6.dp))
 
-                    if (provinces.isEmpty()) {
+                    if (loadState == 0) {
                         Text("목록을 불러오는 중…", fontSize = 12.sp, color = muted, modifier = Modifier.padding(vertical = 12.dp))
+                    } else if (loadState == 2) {
+                        /* 실패. 여기서 끝내면 1189 처럼 갇힌다 — 빠져나갈 길을 둘 준다. */
+                        Text("목록을 못 받았어요. 인터넷이 잠깐 끊겼거나 서버가 느린 거예요.",
+                            fontSize = 12.sp, color = Color(0xFFEF4444), textAlign = TextAlign.Center,
+                            lineHeight = 17.sp, modifier = Modifier.padding(vertical = 8.dp))
+                        Button(
+                            onClick = { reload++ },
+                            modifier = Modifier.fillMaxWidth().height(44.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = accent), shape = RoundedCornerShape(12.dp)
+                        ) { Text("다시 시도", color = Color.Black, fontWeight = FontWeight.Bold) }
+
+                        Text("또는 시 이름을 직접 입력", fontSize = 12.sp, color = muted, modifier = Modifier.padding(top = 14.dp, bottom = 6.dp))
+                        OutlinedTextField(
+                            value = manualCity, onValueChange = { manualCity = it },
+                            placeholder = { Text("예: 서울특별시 / 고양시 / 성남시", fontSize = 13.sp, color = muted) },
+                            singleLine = true, modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                val c = manualCity.trim()
+                                if (c.isBlank()) { err = "시 이름을 적어주세요." }
+                                else {
+                                    busy = true; err = ""
+                                    com.callradar.app.HomeBase.set(this@MainActivity, userId, c, null, null) { got ->
+                                        busy = false
+                                        if (got != null) onPicked(got) else err = "그 이름을 못 찾았어요. 시 단위로 적어주세요."
+                                    }
+                                }
+                            },
+                            enabled = !busy,
+                            modifier = Modifier.fillMaxWidth().height(44.dp).padding(top = 8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AppTheme.surface2), shape = RoundedCornerShape(12.dp)
+                        ) { Text("이 시로 설정", color = AppTheme.text, fontWeight = FontWeight.Bold) }
                     } else {
                         // ② 도 → 시 두 단계. 전국이라 한 번에 다 펼치면 못 찾는다.
                         Column(modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {

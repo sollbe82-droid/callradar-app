@@ -327,6 +327,10 @@ class NaviIntentReceiver : AccessibilityService() {
         //  이걸 아래 '재연결 복구 스캔'보다 먼저 해야 한다 — 그 스캔은 activeTripId<=0 이면
         //  운행을 '새 콜'로 보고 새로 만들어버려서, 기록이 갈리고 출발지가 도중부터 찍힌다.
         restoreTripState()
+        /* ★ [2026-12-02] 깨우기 알람을 건다. 접근성이 붙은 지금이 거는 자리다 —
+         *  이 서비스가 죽어도 알람은 AlarmManager 에 남아 15분 뒤 프로세스를 깨운다.
+         *  막는 장치가 아니라 **죽어 있던 시간을 줄이는** 장치다(평균 469분 → 최대 15분 목표). */
+        try { if (AccKeepAlive.wanted(this)) AccKeepAlive.schedule(this) } catch (e: Exception) {}
         Log.d(TAG, "NaviIntentReceiver v3.1x2 연결됨 (택시앱 전용) | 앱 $appVer")
         Thread {
             Thread.sleep(5000)
@@ -340,8 +344,10 @@ class NaviIntentReceiver : AccessibilityService() {
             val working = getSharedPreferences("callradar_prefs", MODE_PRIVATE).getLong("work_start", 0L) > 0L
             if (isAdmin() && autoOn() && working) {
                 startForegroundService(Intent(this, LocationTrackingService::class.java)); locStarted = true
-                // [자동기록 배지] 플로팅 버튼과 무관하게, 자동기록 켜지면 배지 서비스도 띄워 '자동기록 중/대기'가 항상 보이게.
-                try { startService(Intent(this, com.callradar.app.FloatingTripService::class.java)) } catch (e: Exception) {}
+                /* [2026-12-01] 여기는 **근무 중(working)** 일 때만 도는 자리다. 그래도 raw startService 는
+                 *  쓰지 않는다 — 그러면 '플로팅 사용' 설정을 꺼둔 기사에게도 배지가 뜬다.
+                 *  11/29 에 showIfWanted 를 만들어 놓고 이 호출만 옛날 것으로 남아 있었다. */
+                try { com.callradar.app.FloatingTripService.showIfWanted(this) } catch (e: Exception) {}
                 // [v50 배지 자가복구] OS가 접근성을 죽였다 살린 경우, 진행 중이던 운행 화면을 즉시 재스캔해
                 //   트립을 이어받아 배지를 다시 켠다(놓쳐서 카드알림으로만 잡히던 것 방지). 활성 콜 화면일 때만 동작.
                 Handler(Looper.getMainLooper()).postDelayed({
@@ -387,7 +393,20 @@ class NaviIntentReceiver : AccessibilityService() {
         // [관리자 게이트] 접근성 켠 뒤에 관리자 해금한 경우 + [#103] 재부팅 대기 상태에서 첫 택시앱 이벤트 → 여기서 1회 지연 시작.
         if (!locStarted) { try {
             startForegroundService(Intent(this, LocationTrackingService::class.java)); locStarted = true
-            try { startService(Intent(this, com.callradar.app.FloatingTripService::class.java)) } catch (e: Exception) {}   // 배지도 이때 함께
+            /* ★★ [2026-12-01] **재부팅하면 플로팅이 저절로 뜨던 자리가 여기다.**
+             *
+             *  재부팅하면 OS 가 접근성을 알아서 다시 붙인다. 그 뒤 기사가 우버·카카오를 한 번
+             *  열기만 하면 이 자리가 돌면서 배지를 띄웠다 — 출근도 안 했고 콜도 안 잡았는데.
+             *  11/29 에 "일할 때만 띄운다"로 고치면서 출근·운행 두 자리는 showIfWanted 로 바꿨는데,
+             *  이 lazy 시작만 옛날 raw startService 그대로였다. 그래서 증상이 남았다.
+             *
+             *  GPS 는 그대로 켠다(자동기록은 출근 전에도 콜을 잡아야 한다). 배지만 띄우지 않는다.
+             *  배지가 필요한 순간은 둘뿐이고 둘 다 이미 제자리에서 부른다:
+             *    ① 출근 버튼        → HomeScreen / 간편홈
+             *    ② 운행 시작        → 트립 생성 지점(아래 showIfWanted)
+             *  근무 중이면 이 자리에서도 띄운다 — 퇴근 전에 접근성이 죽었다 살아난 경우다. */
+            val working = getSharedPreferences("callradar_prefs", MODE_PRIVATE).getLong("work_start", 0L) > 0L
+            if (working) { try { com.callradar.app.FloatingTripService.showIfWanted(this) } catch (e: Exception) {} }
         } catch (e: Exception) {} }
         val now = System.currentTimeMillis()
 
@@ -817,8 +836,25 @@ class NaviIntentReceiver : AccessibilityService() {
                  *
                  *  고치는 법: '최종 금액' 라벨 **바로 다음 줄**은 미터 후보에서 건너뛴다.
                  *  통행료가 없어 미터=최종인 운행은 그 줄을 빼도 미터 입력칸 값이 남아 그대로 잡힌다. */
-                val finalLabelIdx = lines.indexOfFirst { it.contains("최종 금액") || it.contains("최종금액") }
+                /* ★★ [2026-12-02] **'최종 금액' 라벨을 엉뚱한 줄에서 찾고 있었다.**
+                 *  새 화면에는 "1개 항목이 **최종 금액**에 자동으로 추가됩니다" 라는 안내문이
+                 *  진짜 라벨보다 **먼저** 나온다. indexOfFirst 가 그 안내문을 집으면
+                 *  skipIdx 가 '자세히 보기' 줄을 가리키고, 정작 최종 금액(미터+통행료)은
+                 *  안 걸러져 그대로 미터요금 자리로 들어간다 — 11/26 에 고친 것이 도로 풀린다.
+                 *  안내문을 빼고 **마지막** 라벨을 쓴다. */
+                val finalLabelIdx = lines.indexOfLast {
+                    (it.contains("최종 금액") || it.contains("최종금액")) && !it.contains("추가")
+                }
                 val skipIdx = if (finalLabelIdx >= 0) finalLabelIdx + 1 else -1
+                /* ★★ [2026-12-02] **통행료 줄도 미터요금 후보에서 뺀다.**
+                 *  11/27 캡처 화면이 그 위험을 그대로 보여준다 — 미터칸이 아직 ₩0 인데
+                 *  "통행료 및 기타 부과 비용 / +₩3,200" 이 먼저 떠 있다. 아래 고르기가
+                 *  최댓값을 쓰므로, 그 프레임에서는 **통행료 3,200이 미터요금 자리로 들어간다.**
+                 *  (하한 3000을 겨우 넘는 금액이라 걸러지지도 않는다.)
+                 *  라벨 줄과 그 다음 줄을 건너뛴다 — 통행료는 extractToll 이 따로 가져간다. */
+                val tollLabelIdx = lines.indexOfFirst {
+                    it.contains("통행료") || it.contains("통행 요금") || it.contains("하이패스")
+                }
                 val labelIdx = lines.indexOfFirst { it.contains("미터 요금만 입력") }
                 if (labelIdx >= 0) {
                     for (j in (labelIdx + 1) until lines.size) {
@@ -831,6 +867,7 @@ class NaviIntentReceiver : AccessibilityService() {
                         //  미터요금은 기본요금(전국 3,800~4,800)보다 낮을 수 없으므로 3000 미만은 중간값으로 본다.
                         //  (v100: 그 복구 경로는 누적값을 긁어 요금을 덮어써서 제거했다 — 유저 592 제보.)
                         if (j == skipIdx) continue   // [2026-11-26] 최종 금액 줄은 미터가 아니다
+                        if (tollLabelIdx >= 0 && (j == tollLabelIdx || j == tollLabelIdx + 1)) continue  // [2026-12-02] 통행료 줄
                         if (v in 3000..500000 && v > meterFare) meterFare = v  // 최댓값 = 미터요금(통행료보다 큼)
                     }
                 }
@@ -1995,7 +2032,17 @@ class NaviIntentReceiver : AccessibilityService() {
      *
      *  금액 0 도 잡는다({1,9}). "라벨을 못 봤다"와 "0 이라고 적혀 있다"는 다른 사실이고,
      *  뒤쪽이면 묻지도 알리지도 않아야 하기 때문이다. */
-    private val TOLL_LABELS = Regex("(?:통행\\s*요금|통행료|유료\\s*도로(?:\\s*이용료)?|하이패스)[\\s:·]{0,6}₩?\\s*([0-9,]{1,9})")
+    /* ★★ [2026-12-02] **우버가 라벨 문구를 바꿨다 — 그래서 TOLL 로그가 0건이었다.**
+     *
+     *  대표가 '미터 요금만 입력' 화면을 캡처해 보내줬다(11/27 녹화). 실제 문구는 이렇다:
+     *    "통행료 및 기타 부과 비용 / +₩3,200 / 1개 항목이 최종 금액에 자동으로 추가됩니다"
+     *
+     *  옛 패턴은 라벨 뒤에 [\s:·] 만 6자까지 허용했다. '및 기타 부과 비용'은 공백이 아닌
+     *  한글이라 **라벨이 버젓이 떠 있어도 매칭이 끊겼다.** 금액 앞 '+' 도 허용하지 않았다.
+     *  12/02 전표 대조의 차액(#84482 8,400 / #84545 4,100 / #84284 3,200)이 전부 이것이다.
+     *
+     *  전표 금액 = 미터 요금 + 통행료인데 앱은 미터만 잡았으니 공항 운행마다 꼭 그만큼 비었다. */
+    private val TOLL_LABELS = Regex("(?:통행\\s*요금|통행료|유료\\s*도로(?:\\s*이용료)?|하이패스)(?:\\s*및\\s*기타\\s*부과\\s*비용)?[\\s:·]{0,6}\\+?\\s*₩?\\s*([0-9,]{1,9})")
 
     // 우버 실제 화면(2026-08 확인): 통행료가 없으면 "해당 경로에는 통행료가 발생하지 않았습니다"라고 뜬다.
     //  라벨이 있다고 금액이 있는 게 아니므로, 부정문이면 먼저 걸러낸다.

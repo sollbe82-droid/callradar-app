@@ -486,6 +486,19 @@ class FloatingTripService : Service() {
 
     // 서비스가 죽어도 시스템이 되살리도록 (운행중 상태는 prefs에서 복원)
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        /* ★ [2026-12-01] START_STICKY 는 **빈 intent** 로 되살아난다(intent == null).
+         *  운행 중에 프로세스가 죽은 거라면 되살아나는 게 맞지만, 퇴근한 뒤였다면
+         *  아무도 부르지 않았는데 배지가 혼자 올라온다. 그래서 되살아난 경우에만 다시 확인한다.
+         *  현재 운행 중이면(ride_active) 근무 여부와 상관없이 유지한다 — 운행이 곧 근무다. */
+        if (intent == null) {
+            try {
+                val p = getSharedPreferences("callradar_prefs", MODE_PRIVATE)
+                val wanted  = p.getBoolean("floating_on", false)
+                val working = p.getLong("work_start", 0L) > 0L
+                val riding  = p.getBoolean("ride_active", false)
+                if (!wanted || (!working && !riding)) { stopSelf(); return START_NOT_STICKY }
+            } catch (e: Exception) {}
+        }
         return START_STICKY
     }
 
