@@ -1046,7 +1046,7 @@ private fun MoreHome(userId: String, onLogout: () -> Unit, onOpenDailySettlement
                 Text("한 번 지우면 되돌릴 수 없습니다.\n기록을 남기고 싶으면 먼저 '내보내기'를 하세요.",
                     color = red, fontSize = 13.sp, fontWeight = FontWeight.Bold, lineHeight = 19.sp)
                 Spacer(Modifier.height(10.dp))
-                Text("· 탈퇴 즉시 로그인할 수 없게 되고, 30일 이내에 서버에서 완전히 파기됩니다.\n· 법령상 보존 의무가 있는 기록(위치정보 취급대장 등)은 정해진 기간 동안만 남습니다.",
+                Text("· 탈퇴 즉시 로그인할 수 없게 되고, 30일 이내에 개인정보가 서버에서 파기됩니다.\n· 운행 기록은 누구인지 알 수 없게 익명 처리한 통계(요금·시각·동 단위 지역)로만 남아 귀로·수요 분석에 쓰입니다.\n· 법령상 보존 의무가 있는 기록(위치정보 취급대장 등)은 정해진 기간 동안만 남습니다.",
                     color = Color(0xFF6B7280), fontSize = 11.sp, lineHeight = 17.sp)
             } },
             confirmButton = { Button(onClick = { showWithdrawConfirm = false; withdrawTyped = ""; showWithdrawFinal = true },
@@ -1076,7 +1076,7 @@ private fun MoreHome(userId: String, onLogout: () -> Unit, onOpenDailySettlement
                             val r = withContext(Dispatchers.IO) { com.callradar.app.Auth.withdraw(context) }
                             withdrawBusy = false
                             if (r) {
-                                android.widget.Toast.makeText(context, "탈퇴 처리되었습니다. 30일 이내에 모든 기록이 파기됩니다.", android.widget.Toast.LENGTH_LONG).show()
+                                android.widget.Toast.makeText(context, "탈퇴 처리되었습니다. 30일 이내에 개인정보가 파기되고, 운행 기록은 익명 통계로만 남습니다.", android.widget.Toast.LENGTH_LONG).show()
                                 showWithdrawFinal = false
                                 onLogout()
                             } else {

@@ -108,7 +108,7 @@ class ConsentActivity : ComponentActivity() {
             }
 
             Spacer(Modifier.height(10.dp))
-            Text("· 수집 항목: 실시간 GPS 위치(위도·경도), 운행 경로(궤적) 좌표\n· 목적: 출발지·목적지 자동 기록, 매출 통계, 콜 수요·핫존 분석(익명 집계)\n· 보유: 회원 탈퇴 시까지(탈퇴 후 30일 내 파기)",
+            Text("· 수집 항목: 실시간 GPS 위치(위도·경도), 운행 경로(궤적) 좌표\n· 목적: 출발지·목적지 자동 기록, 매출 통계, 콜 수요·핫존 분석(익명 집계)\n· 보유: 회원 탈퇴 시까지(탈퇴 후 30일 내 파기, 단 익명 처리한 운행 통계는 귀로·수요 분석에 계속 이용)",
                 fontSize = 11.sp, color = muted, lineHeight = 18.sp)
 
             Spacer(Modifier.height(24.dp))

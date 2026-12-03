@@ -2880,7 +2880,15 @@ class NaviIntentReceiver : AccessibilityService() {
         if (isRatingOrHome) return 0
 
         // "통행 요금" 줄 제거 - 파싱 혼선 방지 (미터기/결제 요금만 사용)
-        val filteredLines = lines.filter {
+        /* ★ [2026-12-03] 통행료 **라벨 줄만** 빼고 금액 줄("+₩3,200")은 남기고 있었다.
+         *  우버 미터칸이 ₩0 인 첫 프레임에서 메인 루프가 0을 내면 여기로 떨어지는데,
+         *  그러면 통행료가 미터요금으로 잡혀 UBER_METER_END 가 그 금액으로 운행을 마감할 수 있다.
+         *  (12/02 에 메인 루프는 막았지만 이 폴백이 그 수정을 우회했다.) 라벨 다음 줄도 뺀다. */
+        //  단, '+' 로 시작하는 금액 줄만 뺀다 — 통행료는 늘 "+₩3,200" 꼴이고, 다음 줄이 미터 금액인 배치도 있을 수 있다.
+        val tollNext = lines.indices.filter { lines[it].contains("통행") }.map { it + 1 }
+            .filter { lines.getOrNull(it)?.trim()?.startsWith("+") == true }.toSet()
+        val filteredLines = lines.filterIndexed { idx, it ->
+            idx !in tollNext &&
             !it.contains("지급") && !it.contains("미션") && !it.contains("포인트") && !it.contains("통행")
         }
         // 거리(103,362m / 66.4km)·시간(57분)·좌표 등을 요금으로 오인하지 않도록 제거

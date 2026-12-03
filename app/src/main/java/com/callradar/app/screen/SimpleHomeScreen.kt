@@ -258,6 +258,13 @@ fun SimpleHomeScreen(
                 if (resurrect) {
                     // 서버가 옛 값을 들고 있다 → 내 퇴근을 다시 밀어올려 바로잡는다
                     pushWorkSession(0L, 0L, 0L, 0)
+                } else if (rws > 0L && rws == workStart && rps == pauseStart && rpt < pausedTotal) {
+                    /* ★ [2026-12-03 유저 1412 "확인 필요"] 같은 근무 세션에서 휴식 합계는 줄지 않는다.
+                     *  서버가 더 작다 = 내 휴식이 서버에 못 올라간 것(푸시 실패·푸시 누락).
+                     *  예전엔 여기서 서버 값으로 덮어 휴식이 사라졌고, 근무 구간(WorkSegments)은 잘린 채 남아
+                     *  표시 235분 vs 구간 198분 → METRIC_MISMATCH → 시간당 숫자가 숨겨졌다.
+                     *  덮지 않고 내 값을 다시 올린다. */
+                    pushWorkSession(workStart, pausedTotal, pauseStart, prefs.getInt("work_start_fare", 0))
                 } else if ((rws != workStart || rpt != pausedTotal || rps != pauseStart) && System.currentTimeMillis() - lastLocalChange > 30000L) {
                     workStart = rws; pausedTotal = rpt; pauseStart = rps; nowTick = System.currentTimeMillis()
                     prefs.edit().putLong("work_start", rws).putLong("work_paused_total", rpt).putLong("work_pause_start", rps).apply()
@@ -505,6 +512,10 @@ fun SimpleHomeScreen(
                     if (add > 0) {
                         pausedTotal += add
                         prefs.edit().putLong("work_paused_total", pausedTotal).apply()
+                        /* ★ [2026-12-03] 휴식 확인은 휴식 합계를 바꾸는 경로 중 **서버로 안 보내는 유일한 곳**이었다.
+                         *  그래서 20초 pull 이 서버의 옛 값(0)으로 되돌렸고, 잘라낸 구간만 남아 화면이 어긋났다. */
+                        lastLocalChange = System.currentTimeMillis()
+                        pushWorkSession(workStart, pausedTotal, pauseStart, prefs.getInt("work_start_fare", 0))
                         try { com.callradar.app.Telemetry.log(context, "rest_confirmed", "simple_home", meta = (add / 60000L).toString()) } catch (e: Exception) {}
                     }
                     showRestCheck = false

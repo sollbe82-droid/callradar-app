@@ -1156,6 +1156,13 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                             val resurrect = rws > 0L && endedAt > 0L && rws < endedAt
                             if (resurrect) {
                                 pushWorkSession(0L, 0L, 0L, 0)
+                            } else if (rws > 0L && rws == workStart && rps == pauseStart && rpt < pausedTotal) {
+                                /* ★ [2026-12-03 유저 1412 "확인 필요"] 같은 근무 세션에서 휴식 합계는 줄지 않는다.
+                                 *  서버가 더 작다 = 내 휴식이 서버에 못 올라간 것(푸시 실패·푸시 누락).
+                                 *  예전엔 여기서 서버 값으로 덮어 휴식이 사라졌고, 근무 구간(WorkSegments)은 잘린 채 남아
+                                 *  표시 235분 vs 구간 198분 → METRIC_MISMATCH → 시간당 숫자가 숨겨졌다.
+                                 *  덮지 않고 내 값을 다시 올린다. */
+                                pushWorkSession(workStart, pausedTotal, pauseStart, prefs.getInt("work_start_fare", 0))
                             } else if ((rws != workStart || rpt != pausedTotal || rps != pauseStart) && System.currentTimeMillis() - lastLocalWorkChange > 30000L) {
                                 workStart = rws; pausedTotal = rpt; pauseStart = rps; nowTick = System.currentTimeMillis()
                                 prefs.edit().putLong("work_start", rws).putLong("work_paused_total", rpt).putLong("work_pause_start", rps).apply()
