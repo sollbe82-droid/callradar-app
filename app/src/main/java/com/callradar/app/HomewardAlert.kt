@@ -153,6 +153,8 @@ object HomewardAlert {
     private fun show(ctx: Context, city: String, place: String,
                      ratio: Double, ranks: List<Rank>, sec: Int,
                      hSample: Int = 0, hCount: Int = 0) {
+        // 조회하는 사이 기사가 다른 결제 화면(우버 미터 입력 등)으로 들어갔으면 다시 기다린다.
+        if (onPaymentScreen()) { whenPaymentGone(0L) { show(ctx, city, place, ratio, ranks, sec, hSample, hCount) }; return }
         hide()   // 겹쳐 뜨지 않게
         try {
             val d = ctx.resources.displayMetrics.density
@@ -280,6 +282,7 @@ object HomewardAlert {
 
     /** [확인용] 서버를 타지 않고 가짜 값으로 카드만 띄운다. TestPopupReceiver 에서 부른다. */
     fun showForTest(ctx: Context, sec: Int) {
+        lastScreen = ""   // 미리보기는 지금 화면과 무관하게 바로 띄운다
         /* 릴리스 빌드는 R8 이 Log.d 를 지운다 — 실패해도 로그가 한 줄도 안 남는다.
          *  확인용 경로에서는 **화면에 토스트로** 띄운다. 아무 일도 안 일어나는 게 제일 나쁘다. */
         fun say(m: String) = ui.post {
@@ -299,8 +302,26 @@ object HomewardAlert {
         }
     }
 
+    /* ★★ [2026-12-03 개인택시(서울) 제보] "금액을 확인하기 직전에 2~3초간 떠서 운행요금 금액이 안 보인다."
+     *  1.5초를 기다리는 걸로는 부족했다. 카카오 직접결제 운행은 **'직접결제 하셨나요? 미터기 요금'
+     *  화면이 뜰 때 마감**되므로, 1.5초 뒤면 기사가 금액을 확인하는 바로 그 화면 위에 카드가 얹힌다.
+     *  터치는 통과해도(NOT_TOUCHABLE) 요금 글자가 가려진다.
+     *  → 시간이 아니라 **화면으로** 기다린다. 접근성이 본 마지막 택시앱 화면에 결제·요금 확인 문구가
+     *    남아 있으면 띄우지 않고 기다린다. 2분이 지나도 그대로면 그 운행의 카드는 버린다. */
+    @Volatile private var lastScreen = ""
+    @Volatile private var lastScreenAt = 0L
+    fun noteScreen(allText: String) { lastScreen = allText; lastScreenAt = System.currentTimeMillis() }
+    private val PAY_MARKERS = listOf("결제하셨나요", "직접결제 하셨나요", "미터기 요금", "미터 요금만 입력", "요금 입력",
+        "요금 결제 요청", "확인하고 계속하기", "수금", "입력하신 요금이 맞습니까", "결제 요청")
+    fun onPaymentScreen(): Boolean { val t = lastScreen; return PAY_MARKERS.any { t.contains(it) } }
+    private fun whenPaymentGone(waitedMs: Long, action: () -> Unit) {
+        if (waitedMs > 120_000L) { Log.d(TAG, "귀로알림: 결제 화면이 2분 넘게 남아 이번 카드는 생략"); return }
+        if (!onPaymentScreen()) { ui.postDelayed(action, 700L); return }   // 화면 전환 애니메이션 여유
+        ui.postDelayed({ whenPaymentGone(waitedMs + 1000L, action) }, 1000L)
+    }
+
     /** 운행 마감 경로에서 부르는 진입점 — 결제 화면이 걷히기를 기다린 뒤 조회한다. */
     fun schedule(ctx: Context, destLat: Double, destLng: Double, destName: String?) {
-        ui.postDelayed({ onTripEnd(ctx, destLat, destLng, destName) }, SHOW_DELAY_MS)
+        ui.postDelayed({ whenPaymentGone(SHOW_DELAY_MS) { onTripEnd(ctx, destLat, destLng, destName) } }, SHOW_DELAY_MS)
     }
 }

@@ -732,6 +732,7 @@ class NaviIntentReceiver : AccessibilityService() {
             // 창이 둘 이상 잡힌 순간이 바로 예전에 놓치던 순간이다. 얼마나 자주인지 보려고 남긴다.
             if (roots.size > 1) sendDebugLog("MULTI_WINDOW", "$pkg | 창 ${roots.size}개 | 줄 ${lines.size}")
             val allText = lines.joinToString("\n")
+            com.callradar.app.HomewardAlert.noteScreen(allText)   // [2026-12-03] 귀로 팝업이 결제 화면을 덮지 않게
             Log.d(TAG, "택시앱($lastPlatform) 화면:\n${allText.take(500)}")
 
             /* ★★ [2026-11-24] 우버 **호출료 콜 감지** — 배차 순간부터 알 수 있다(대표 녹화 2건으로 확인).
