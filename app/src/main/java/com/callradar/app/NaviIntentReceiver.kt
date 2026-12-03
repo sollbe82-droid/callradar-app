@@ -170,6 +170,9 @@ class NaviIntentReceiver : AccessibilityService() {
     @Volatile private var lastTypeLogAt = 0L     // [v3.2.7] UBER_TYPED 로그 쿨다운(타이핑은 글자마다 온다)
     /* [2026-11-22 우버 이어타기] 같은 운행에서 요금 입력이 **또** 들어오면 앞 손님은 이미 내렸다. */
     @Volatile private var uberTypedAt = 0L
+    /* [2026-12-03] 이어타기 새 손님 운행 — 생성 중에 들어오는 타이핑을 붙잡아 둔다(아래 UBER_CARRY 참조). */
+    @Volatile private var carryPendingFare = 0
+    @Volatile private var carryStartAt = 0L
     @Volatile private var uberTypedTrip = -1
     @Volatile private var uberTypedFare = 0
     /** [2026-11-16] 우버 요금칸을 마지막으로 친 시각. 마감이 이 직후면 '치다 만 값'이다. */
@@ -437,6 +440,13 @@ class NaviIntentReceiver : AccessibilityService() {
          *  값은 단조증가(1→13→130→1,300→13,000)하므로 마지막 값이 최종 요금이다.
          *  3,000 미만은 치는 중간값이라 버린다(전국 기본요금이 3,800~4,800). */
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) {
+            // 이어타기 새 운행을 만드는 중(lastTripId<=0)에 계속 쳐지는 금액 — 마지막 값을 잡아 둔다.
+            if (pkg == UBER && lastTripId <= 0 && carryPendingFare > 0) {
+                val typedC = (event.text?.joinToString(" ") ?: "")
+                val vc = Regex("([0-9][0-9,]{2,})").find(typedC.replace("₩", ""))
+                    ?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull() ?: 0
+                if (vc in 3000..500000) carryPendingFare = vc
+            }
             if (pkg == UBER && lastTripId > 0) {
                 val typed = (event.text?.joinToString(" ") ?: "")
                 val v = Regex("([0-9][0-9,]{2,})").find(typed.replace("₩", ""))
@@ -475,6 +485,7 @@ class NaviIntentReceiver : AccessibilityService() {
                     if (uberTypedTrip == lastTripId && uberTypedAt > 0L && uberTypedFare in 3000..500000 &&
                         v != uberTypedFare && tNow - uberTypedAt >= 60_000L) {
                         val prev = uberTypedFare
+                        val prevTypedAt = uberTypedAt
                         sendDebugLog("UBER_CARRY", "#$lastTripId | 앞손님 ${prev}원 마감 → 새손님 ${v}원 입력(${(tNow - uberTypedAt)/60000}분 뒤)")
                         uberTypedAt = 0L; uberTypedTrip = -1; uberTypedFare = 0
                         lastDetectedFare = prev
@@ -496,7 +507,28 @@ class NaviIntentReceiver : AccessibilityService() {
                          *
                          *  대표 지시: "이전 빌드에서 잘 되던 걸 확인하고 교차 검증해."
                          *  확인했고, 잘 되던 쪽을 그대로 둔다. */
-                        sendDebugLog("UBER_CARRY_WAIT", "새 트립은 기존 경로에 맡긴다 (새손님 ${v}원)")
+                        /* ★★ [2026-12-03] 위 판단은 **새 손님이 아직 타고 있을 때만** 맞았다.
+                         *  7일 감사: UBER_CARRY 13건 중 새 운행이 생긴 건 0건. 기사 6명에게서
+                         *  9,800·12,500·11,000·14,100·8,700·13,900·7,300·15,700·12,500·7,100원과
+                         *  대표 31,100원이 통째로 빠졌다(전표에는 있다).
+                         *  여기서 요금을 친다 = 새 손님도 **이미 내렸다**. 진행 중 화면이 다시 뜨지 않으니
+                         *  '기존 경로'(lastTripId<=0 에서 생성)는 돌 기회가 없다.
+                         *  → 그 자리에서 새 운행을 만든다. lastTripId 가 새 운행을 가리키므로 기존 경로는
+                         *    돌지 않아 **중복이 생기지 않는다.** 금액은 이후 타이핑·종료화면이 최종값으로 고친다.
+                         *  탑승 시각은 앞 손님 요금을 친 시각으로 추정한다(그때 앞 손님이 내렸다). */
+                        carryPendingFare = v
+                        carryStartAt = prevTypedAt
+                        val cla = LocationTrackingService.currentLat; val clo = LocationTrackingService.currentLng
+                        if (cla != 0.0 || clo != 0.0) {
+                            sendDebugLog("UBER_CARRY_NEW", "새손님 운행 생성 시도 (${v}원, 탑승추정 ${(tNow - prevTypedAt) / 60000}분 전)")
+                            Thread {
+                                try { Thread.sleep(800); lastPlatform = "우버"; tripPlatform = "우버"; createNewTripWithGps(cla, clo) }
+                                catch (e: Exception) { carryPendingFare = 0; carryStartAt = 0L }
+                            }.start()
+                        } else {
+                            carryPendingFare = 0; carryStartAt = 0L
+                            sendDebugLog("UBER_CARRY_WAIT", "GPS 없음 — 새손님 ${v}원 운행을 못 만듦")
+                        }
                     }
                     /* ★★ [2026-11-27] **타이핑이 올 때 그 화면을 같이 읽는다.**
                      *
@@ -1660,6 +1692,16 @@ class NaviIntentReceiver : AccessibilityService() {
                         saveTripState()   // [103-2] 앱이 죽어도 이 운행을 이어받을 수 있게
                         Log.d(TAG, "🚕 새 트립: #$lastTripId | $oName | $lastPlatform")
                         sendDebugLog("TRIP_START", "#$lastTripId | $lastPlatform | 출발 $oName")
+                        if (carryPendingFare > 0) {
+                            val cf = carryPendingFare; val cs = carryStartAt
+                            carryPendingFare = 0; carryStartAt = 0L
+                            lastDetectedFare = cf
+                            uberTypedTrip = lastTripId; uberTypedAt = System.currentTimeMillis(); uberTypedFare = cf
+                            updateTripFare(lastTripId, cf)
+                            if (cs > 0L) putCarryTimes(lastTripId, cs)
+                            boardedAtSent = true   // 아래 markBoardedAtNow 가 '지금'으로 덮지 않게
+                            sendDebugLog("UBER_CARRY_NEW", "#$lastTripId | 새손님 ${cf}원 운행 생성")
+                        }
                         if (lastPlatform == UBER && !boardedAtSent) { boardedAtSent = true; markBoardedAtNow(lastTripId) }  // [v53 #124] 우버 실차 시작시각 즉시 기록(실차율 정확도)
                         /* ★ 트립 생성 전에 모은 픽업 거리를 이 트립 것으로 넘긴다(위 주석 참고). */
                         if (pickupKmMax >= 0) {
@@ -2217,6 +2259,22 @@ class NaviIntentReceiver : AccessibilityService() {
     }
 
     // [#4116] 마감된 트립의 요금을 서버에서 갱신(수정결제 최종금액 반영).
+    /** 이어타기 새 운행 — 시작·탑승 시각을 추정값(앞 손님 요금 입력 시각)으로 고친다. */
+    private fun putCarryTimes(tripId: Int, startMs: Long) {
+        Thread {
+            try {
+                val userId = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getString("user_id", null) ?: return@Thread
+                val iso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
+                    .apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(startMs))
+                val json = JSONObject().apply { put("user_id", userId); put("started_at", iso); put("boarded_at", iso) }
+                val conn = (URL("$SERVER_URL/api/trips/$tripId").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply {
+                    requestMethod = "PUT"; setRequestProperty("Content-Type", "application/json"); doOutput = true; connectTimeout = 15000; readTimeout = 15000
+                }
+                conn.outputStream.write(json.toString().toByteArray()); conn.responseCode; conn.disconnect()
+            } catch (e: Exception) { Log.e(TAG, "이어타기 시각 보정 실패: ${e.message}") }
+        }.start()
+    }
+
     private fun updateTripFare(tripId: Int, fare: Int) {
         Thread {
             try {

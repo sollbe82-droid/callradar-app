@@ -191,6 +191,11 @@ class WorkAutoEndReceiver : BroadcastReceiver() {
             .putBoolean("meter_local", false)
             .apply()
 
+        /* ★ [2026-12-03 감사] 자동마감이 근무 구간을 닫지 않았다. 열린 채 남은 구간은 같은 영업일 재출근 때
+         *  open() 이 '이미 열림'으로 보고 이어 써서, 쉰 시간까지 근무가 됐다(890: 표시 280분 vs 구간 1,057분).
+         *  METRIC_MISMATCH 7일 51건·24명의 한 갈래. */
+        try { WorkSegments.close(context, now) } catch (e: Exception) {}
+
         // 거리 미터 서비스 중지
         try { context.stopService(Intent(context, WorkSessionService::class.java)) } catch (e: Exception) {}
 

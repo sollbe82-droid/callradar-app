@@ -94,7 +94,17 @@ object WorkSegments {
     /** 출근 또는 일시정지 해제 → 새 구간 열기 */
     fun open(ctx: Context, t: Long = System.currentTimeMillis()) {
         val list = load(ctx)
-        if (list.isNotEmpty() && list.last()[1] == 0L) return   // 이미 열려 있음
+        if (list.isNotEmpty() && list.last()[1] == 0L) {
+            /* ★ [2026-12-03] 열린 구간이 **지난 퇴근보다 먼저** 시작됐다면 그건 닫히지 못한 지난 근무다
+             *  (자동마감·다른 폰 퇴근이 구간을 안 닫던 시절의 잔재). 퇴근 시각으로 닫고 새로 연다.
+             *  그렇지 않으면 '이미 열려 있음'(같은 근무 중 중복 호출)이므로 그대로 둔다. */
+            val lwe = prefs(ctx).getLong("last_work_end", 0L)
+            val last = list.last()
+            if (lwe > last[0] && lwe <= t) {
+                last[1] = lwe
+                if (last[1] - last[0] < 60_000L) list.removeAt(list.size - 1)
+            } else return   // 이미 열려 있음
+        }
         list.add(longArrayOf(t, 0L))
         save(ctx, list)
     }

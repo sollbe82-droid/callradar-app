@@ -1173,7 +1173,9 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                                  *  이제 거리는 meter_local 로 막고(WorkSessionService) 궤적만 기록하므로
                                  *  켜도 이중 누적이 나지 않는다. 미터 주인은 출근을 누른 폰 그대로다. */
                                 if (rws > 0L && pauseStart == 0L) startMeter()
-                                if (rws == 0L) { stopMeter(); prefs.edit().putBoolean("meter_local", false).putFloat("work_distance_m", 0f).apply(); workDist = 0f }
+                                if (rws == 0L) { stopMeter(); prefs.edit().putBoolean("meter_local", false).putFloat("work_distance_m", 0f).putLong("last_work_end", System.currentTimeMillis()).apply(); workDist = 0f
+                                    try { com.callradar.app.WorkSegments.close(context, System.currentTimeMillis()) } catch (e: Exception) {}   // [2026-12-03] 다른 폰 퇴근도 구간을 닫는다
+                                }
                                 if (rws > 0L) com.callradar.app.WorkAutoEnd.schedule(context, rws, maxHours) else com.callradar.app.WorkAutoEnd.cancel(context)
                             }
                         } catch (e: Exception) {}
