@@ -138,6 +138,12 @@ class NaviIntentReceiver : AccessibilityService() {
     @Volatile private var pickupTripId = -1        // 어느 트립의 픽업인지(연속배차에서 섞이지 않게)
     @Volatile private var pickupLogged = 0         // 픽업 화면 로그를 트립당 몇 번 남겼나(최대 3)
     @Volatile private var pickupGoneLogged = false // PICKUP_GONE 을 이 트립에서 이미 보냈나(1회 제한)
+    /* [2026-12-03] 우버 콜 수락 지점 — "○○님 픽업"이 처음 뜬 순간의 GPS. 우버는 탑승 때 운행이 생겨서
+     *  그때 GPS 를 수락 지점으로 쓰면 픽업 지점과 같아진다(3.5.4 우버 49건 전부 50m 이내). */
+    @Volatile private var uberCallLat = 0.0
+    @Volatile private var uberCallLng = 0.0
+    @Volatile private var uberCallAt = 0L
+    @Volatile private var nearPickupSentTrip = -1   // 120m 이내 탑승 — 픽업 기록만 따로 보낸 운행
     @Volatile private var pickupSeenAt = 0L        // 픽업 안내를 마지막으로 본 시각(트립에 인계할 때 신선도 확인)
 
     /** 콜을 수락한 순간의 위치. origin 을 픽업지점으로 덮어쓰기 **전**의 값. */
@@ -1464,6 +1470,12 @@ class NaviIntentReceiver : AccessibilityService() {
                     if (pickupTripId != lastTripId) {
                         pickupTripId = lastTripId; pickupLogged = 0
                         pickupKmMax = -1.0; pickupMinMax = -1; pickupGoneLogged = false
+                        uberCallAt = 0L
+                    }
+                    // 우버: 새 콜의 픽업 안내를 처음 본 순간 = 콜을 잡은 순간. 그 자리를 수락 지점으로 남긴다.
+                    if (pkg == UBER && uberCallAt == 0L) {
+                        val ula = LocationTrackingService.currentLat; val ulo = LocationTrackingService.currentLng
+                        if (ula != 0.0 || ulo != 0.0) { uberCallLat = ula; uberCallLng = ulo; uberCallAt = System.currentTimeMillis() }
                     }
                     val eta = parsePickupEta(allText)
                     if (eta != null && eta.second > pickupKmMax) { pickupKmMax = eta.second; pickupMinMax = eta.first }
@@ -1616,6 +1628,11 @@ class NaviIntentReceiver : AccessibilityService() {
         /* ★ [2026-11-30] 콜을 수락한 순간의 위치를 따로 보관한다.
          *  originLat/Lng 는 탑승 때 픽업지점으로 덮어써지므로, 그 전 값을 여기 남긴다. */
         callLat = lat; callLng = lng
+        // [2026-12-03] 우버는 탑승 때 운행이 생긴다 → 픽업 안내를 처음 본 지점(40분 이내)을 수락 지점으로.
+        if (lastPlatform == UBER && uberCallAt > 0L && System.currentTimeMillis() - uberCallAt < 40 * 60_000L) {
+            callLat = uberCallLat; callLng = uberCallLng
+        }
+        uberCallAt = 0L
         /* ★★ [2026-11-30] 픽업 값을 **지우지 않는다.**
          *
          *  처음엔 새 트립이니 깨끗이 지웠다. 그런데 대표 설명대로라면 우버는
@@ -1920,7 +1937,26 @@ class NaviIntentReceiver : AccessibilityService() {
         //  실제로 감)했을 때만 출발지 확정. 아직이면 보류하고 다음 탑승 신호에 재시도한다.
         //  (originLat/Lng는 확정 전까진 '트립 생성 위치'이므로 그로부터의 이동거리로 판단. 단독 콜은 픽업까지
         //   보통 이동하므로 정상 동작하고, 픽업이 코앞이면 이동<120m라 생성위치=픽업이라 문제없다.)
-        if (distanceMeters(originLat, originLng, lat, lng) < 120.0) return  // 아직 새 픽업 도착 전 → 보류(재시도)
+        if (distanceMeters(originLat, originLng, lat, lng) < 120.0) {
+            /* ★ [2026-12-03] 콜 잡은 자리 근처(120m 안)에서 바로 태운 운행은 출발지를 다시 찍을 필요가 없지만,
+             *  예전엔 **픽업 기록까지 같이 버렸다**(카카오 픽업 기록률이 낮던 한 이유). 출발지는 그대로 두고
+             *  수락 지점·픽업 거리만 한 번 보낸다. 재시도 동작(아직 도착 전일 수 있음)은 그대로다. */
+            if (nearPickupSentTrip != lastTripId && passengerBoarded && (callLat != 0.0 || callLng != 0.0)) {
+                nearPickupSentTrip = lastTripId
+                val tid = lastTripId; val km = Math.round(distanceMeters(callLat, callLng, lat, lng) / 10.0) / 100.0
+                val cla = callLat; val clo = callLng
+                Thread {
+                    try {
+                        val uid = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getString("user_id", null) ?: return@Thread
+                        val js = JSONObject().apply { put("user_id", uid); put("call_lat", cla); put("call_lng", clo); put("pickup_km", km); put("pickup_src", "gps") }
+                        val c = (URL("$SERVER_URL/api/trips/$tid").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply {
+                            requestMethod = "PUT"; setRequestProperty("Content-Type", "application/json"); doOutput = true; connectTimeout = 15000; readTimeout = 15000 }
+                        c.outputStream.write(js.toString().toByteArray()); c.responseCode; c.disconnect()
+                    } catch (e: Exception) {}
+                }.start()
+            }
+            return  // 아직 새 픽업 도착 전 → 보류(재시도)
+        }
         originRestamped = true
         originLat = lat; originLng = lng
         val tripId = lastTripId
