@@ -638,6 +638,10 @@ private fun MoreHome(userId: String, onLogout: () -> Unit, onOpenDailySettlement
     var showNameDialog by remember { mutableStateOf(false) }
     var nameInput by remember { mutableStateOf("") }
     var showDayStartDlg by remember { mutableStateOf(false) }
+    /* [2026-12-03 개인택시(서울) "귀로팝업 표시시간을 변경하려고 찾고 있는데"] 이 설정이 간편모드 메뉴에만 있었다.
+     *  하단 탭(기본 모드) 기사는 찾을 길이 없었다 → 더보기에도 같은 설정을 둔다(같은 prefs 키). */
+    var homewardSec by remember { mutableStateOf(com.callradar.app.HomewardAlert.secOf(context)) }
+    var showHomewardDlg by remember { mutableStateOf(false) }
     var dayStartHour by remember { mutableStateOf(prefs.getInt("day_start_hour", 0)) }
     var shareRoom by remember { mutableStateOf(prefs.getString("share_room_url", "") ?: "") }
     var sharePromo by remember { mutableStateOf(prefs.getString("share_promo", "") ?: "") }
@@ -757,6 +761,10 @@ private fun MoreHome(userId: String, onLogout: () -> Unit, onOpenDailySettlement
             MoreEntry("🕐", "영업일 시작", "하루의 시작 시각 (야간 기사용)",
                 right = if (dayStartHour == 0) "자정" else "${dayStartHour}시", rightKind = if (dayStartHour == 0) 3 else 0) {
                 dayStartHour = prefs.getInt("day_start_hour", 0); showDayStartDlg = true
+            },
+            MoreEntry("🏠", "복귀 콜 알림", "시외에서 운행 끝나면 복귀 콜 안내 표시 시간",
+                right = if (homewardSec <= 0) "끔" else "${homewardSec}초", rightKind = if (homewardSec <= 0) 3 else 0) {
+                homewardSec = com.callradar.app.HomewardAlert.secOf(context); showHomewardDlg = true
             }
         )),
         MoreGroup("기록 · 통계", listOf(
@@ -926,6 +934,25 @@ private fun MoreHome(userId: String, onLogout: () -> Unit, onOpenDailySettlement
 
     // [영업일 단일화] 기본홈·간편메뉴와 동일한 공용 다이얼로그 사용 (서버 동기화 포함)
     if (showDayStartDlg) DayStartDialog(onDismiss = { showDayStartDlg = false }, onSaved = { dayStartHour = it })
+    if (showHomewardDlg) {
+        var pick by remember { mutableStateOf(homewardSec) }
+        AlertDialog(onDismissRequest = { showHomewardDlg = false },
+            title = { Text("복귀 콜 알림", color = AppTheme.text, fontWeight = FontWeight.Bold) },
+            text = { Column {
+                Text("거점 밖에서 운행이 끝나면 화면 위에 카드가 잠깐 떠요. 거점으로 돌아가는 콜이 잘 잡히는 동네를 1·2·3순위로 보여줍니다.", fontSize = 13.sp, color = AppTheme.text)
+                Spacer(Modifier.height(4.dp))
+                Text("· 손가락은 그냥 통과해요\n· 결제·요금 확인 화면이 닫힌 뒤에 떠요\n· 거점 안에서 끝난 운행엔 안 떠요", fontSize = 12.sp, color = AppTheme.muted)
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0 to "끔", 3 to "3초", 5 to "5초", 8 to "8초", 10 to "10초").forEach { (v, lb) ->
+                        FilterChip(selected = pick == v, onClick = { pick = v }, label = { Text(lb, fontSize = 11.sp) })
+                    }
+                }
+            } },
+            confirmButton = { Button(onClick = { com.callradar.app.HomewardAlert.setSec(context, pick); homewardSec = pick; showHomewardDlg = false }) { Text("저장") } },
+            dismissButton = { OutlinedButton(onClick = { showHomewardDlg = false }) { Text("취소") } },
+            containerColor = AppTheme.card)
+    }
 
     if (showShareCfg) {
         var roomInput by remember { mutableStateOf(shareRoom) }
