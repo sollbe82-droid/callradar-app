@@ -168,6 +168,8 @@ private fun shareDayRecordsImage(context: android.content.Context, dateLabel: St
 }
 
 data class TripRecord(val id: Int, val origin: String, val destination: String, val fare: Int, val platform: String, val time: String, val date: String, val paymentType: String = "auto", val endTime: String = "", val rawDate: String = "", val tip: Int = 0, val promo: Int = 0, val promoType: String = "", val startMs: Long = 0L, val endMs: Long = 0L, val toll: Int = 0)
+/** [2026-12-03] 퀘스트 등 운행이 아닌 수입. 매출엔 들어가고 운행 건수·평균엔 안 들어간다. */
+data class ExtraRecord(val id: Int, val title: String, val amount: Int, val time: String, val date: String, val platform: String, val source: String)
 data class DailyRecord(val date: String, val tripCount: Int, val totalFare: Int, val cardFare: Int = 0, val cashFare: Int = 0, val expense: Int = 0)
 /* [대표 제보 2026-11-17] "4일 지출을 적었는데 17일로 저장됐고, 4일로 바꿔 저장해도 안 바뀐다."
  *   ① 수정 화면을 열 때 날짜를 원본에서 채우지 않았다 → 직전에 쓰던 값(오늘)이 남았다.
@@ -206,6 +208,9 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
     var quickFareInput by remember { mutableStateOf("") }
     var quickFarePlatform by remember { mutableStateOf("") }  // [v18] 금액 입력 시 플랫폼 지정
     var deletingTrip by remember { mutableStateOf<TripRecord?>(null) }
+    var extras by remember { mutableStateOf<List<ExtraRecord>>(emptyList()) }       // [2026-12-03] 퀘스트
+    var deletingExtra by remember { mutableStateOf<ExtraRecord?>(null) }
+    var showAddQuest by remember { mutableStateOf(false) }
     var showManualDialog by remember { mutableStateOf(false) }
     var isReportMode by remember { mutableStateOf(false) }
     // [v6] 추가/지출 다이얼로그에서 쓸 날짜 (기본=오늘, 지난 날 기록 입력 가능)
@@ -288,7 +293,16 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                     val endMsV = try { val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.getDefault()); sdf.timeZone = TimeZone.getTimeZone("UTC"); sdf.parse(rawEndTime)?.time ?: 0L } catch (e: Exception) { 0L }
                     tripList.add(TripRecord(obj.optInt("id", 0), obj.optString("origin", ""), obj.optString("destination", "목적지 없음"), obj.optInt("fare", 0), obj.optString("platform", ""), formattedTime, formattedDate, obj.optString("payment_type", "auto"), formattedEndTime, rawDateStr, obj.optInt("tip", 0), obj.optInt("promo", 0), obj.optString("promo_type", ""), startMsV, endMsV, obj.optInt("toll", 0)))
                 }
-                trips = tripList; isLoading = false
+                trips = tripList
+                /* [2026-12-03] 퀘스트(운행 아님)를 같은 날짜로 불러온다. 실패해도 운행 목록은 그대로 보인다. */
+                extras = try {
+                    val xu = if (filterDate != null) "$SERVER_URL/api/extra-income/$userId?date=$filterDate" else "$SERVER_URL/api/extra-income/$userId"
+                    val xr = withContext(Dispatchers.IO) { (URL(xu).openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply { connectTimeout = 8000; readTimeout = 20000 }.inputStream.bufferedReader().readText() }
+                    val xa = JSONArray(xr)
+                    (0 until xa.length()).map { i -> val o = xa.getJSONObject(i)
+                        ExtraRecord(o.optInt("id"), o.optString("title", "퀘스트"), o.optInt("amount"), o.optString("time"), o.optString("date"), o.optString("platform", "우버"), o.optString("source")) }
+                } catch (e: Exception) { emptyList() }
+                isLoading = false
             } catch (e: Exception) { isLoading = false }
         }
     }
@@ -436,6 +450,45 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
     }
 
     // 삭제 확인
+    // [2026-12-03] 퀘스트 삭제 확인
+    deletingExtra?.let { x ->
+        AlertDialog(onDismissRequest = { deletingExtra = null },
+            title = { Text("퀘스트 삭제", color = AppTheme.text) },
+            text = { Text("${x.date} ${x.time}  ${x.title}  +${String.format("%,d", x.amount)}원\n이 퀘스트 기록을 삭제합니다.", color = Color(0xFF9CA3AF), fontSize = 13.sp) },
+            confirmButton = { Button(onClick = {
+                val id = x.id; deletingExtra = null
+                scope.launch { try { withContext(Dispatchers.IO) { (URL("$SERVER_URL/api/extra-income/$id").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply { requestMethod = "DELETE"; connectTimeout = 8000; readTimeout = 15000 }.responseCode } } catch (e: Exception) {}; loadData(false) }
+            }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444))) { Text("삭제", color = Color.White) } },
+            dismissButton = { TextButton(onClick = { deletingExtra = null }) { Text("취소", color = Color(0xFF9CA3AF)) } },
+            containerColor = AppTheme.card)
+    }
+    // [2026-12-03] 퀘스트 직접 추가 — 화면 인식을 못 했거나 카카오 등 다른 플랫폼 보상
+    if (showAddQuest) {
+        var qAmt by remember { mutableStateOf("") }
+        var qTitle by remember { mutableStateOf("퀘스트") }
+        var qPlat by remember { mutableStateOf("우버") }
+        var qTime by remember { mutableStateOf(SimpleDateFormat("HH:mm", Locale.KOREA).apply { timeZone = TimeZone.getTimeZone("Asia/Seoul") }.format(Date())) }
+        AlertDialog(onDismissRequest = { showAddQuest = false },
+            title = { Text("🏆 퀘스트 추가 (${getFilterDate() ?: ""})", color = AppTheme.text) },
+            text = { Column {
+                OutlinedTextField(value = qAmt, onValueChange = { qAmt = it.filter { c -> c.isDigit() }.take(7) }, label = { Text("금액(원)") }, singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+                OutlinedTextField(value = qTitle, onValueChange = { qTitle = it.take(30) }, label = { Text("이름") }, singleLine = true)
+                OutlinedTextField(value = qTime, onValueChange = { qTime = it.take(5) }, label = { Text("시각(HH:mm)") }, singleLine = true)
+                Row { listOf("우버", "카카오T", "기타").forEach { pl -> FilterChip(selected = qPlat == pl, onClick = { qPlat = pl }, label = { Text(pl) }, modifier = Modifier.padding(end = 6.dp)) } }
+            } },
+            confirmButton = { Button(onClick = {
+                val amt = qAmt.toIntOrNull() ?: 0; val d = getFilterDate()
+                if (amt >= 100 && d != null && Regex("^\\d{2}:\\d{2}$").matches(qTime)) {
+                    showAddQuest = false
+                    scope.launch { try { withContext(Dispatchers.IO) {
+                        val c = (URL("$SERVER_URL/api/extra-income").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply { requestMethod = "POST"; setRequestProperty("Content-Type", "application/json"); doOutput = true; connectTimeout = 8000; readTimeout = 15000 }
+                        c.outputStream.write(JSONObject().apply { put("date", d); put("time", qTime); put("amount", amt); put("title", qTitle.ifBlank { "퀘스트" }); put("platform", qPlat) }.toString().toByteArray()); c.responseCode } } catch (e: Exception) {}; loadData(false) }
+                }
+            }, colors = ButtonDefaults.buttonColors(containerColor = accent)) { Text("추가", color = Color.Black) } },
+            dismissButton = { TextButton(onClick = { showAddQuest = false }) { Text("취소", color = Color(0xFF9CA3AF)) } },
+            containerColor = AppTheme.card)
+    }
     if (showDeleteConfirm && deletingTrip != null) {
         AlertDialog(onDismissRequest = { showDeleteConfirm = false },
             title = { Text("삭제", color = AppTheme.text, fontWeight = FontWeight.Bold) },
@@ -848,25 +901,31 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                     }
                 }
                 // 요약 (홈 스타일)
-                if (dateFilter != "전체" && trips.isNotEmpty()) {
+                if (dateFilter != "전체" && (trips.isNotEmpty() || extras.isNotEmpty())) {
                     // [v58] 홈(/api/today)과 동일하게 총매출 = fare+팁+프로모(보너스). 예전 fare만 합산 → 홈과 불일치(124 6,000원차) 해소.
-                    val totalFare = trips.sumOf { it.fare + it.tip + it.promo + it.toll }
+                    val tripFare = trips.sumOf { it.fare + it.tip + it.promo + it.toll }
+                    val extraSum = extras.sumOf { it.amount }            // [2026-12-03] 퀘스트 — 매출엔 넣고 평균엔 안 넣는다
+                    val totalFare = tripFare + extraSum
                     val bonus = trips.sumOf { it.tip + it.promo }   // 프로모션·호출료 등 보너스
                     // [v7] 현금 별도 집계 — 현금은 회사 미납부(기사 실수입), 카드/플랫폼과 분리해 보여줌
                     val cashFare = trips.filter { it.paymentType == "cash" }.sumOf { it.fare + it.tip + it.promo + it.toll }
-                    val cardFare = totalFare - cashFare
+                    val cardFare = totalFare - cashFare - extraSum
                     Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp), colors = CardDefaults.cardColors(containerColor = AppTheme.surface2), shape = RoundedCornerShape(10.dp)) {
                         Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("${trips.size}", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = AppTheme.text); Text("운행", fontSize = 10.sp, color = muted) }
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("${String.format("%,d", totalFare)}", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = green); Text("총매출", fontSize = 10.sp, color = muted) }
-                                if (totalFare > 0) { Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("${String.format("%,d", totalFare / trips.size)}", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = accent); Text("평균", fontSize = 10.sp, color = muted) } }
+                                if (tripFare > 0 && trips.isNotEmpty()) { Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("${String.format("%,d", tripFare / trips.size)}", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = accent); Text("평균", fontSize = 10.sp, color = muted) } }
                             }
                             Spacer(Modifier.height(8.dp))
                             Row(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("\uD83D\uDCB3 ${String.format("%,d", cardFare)}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFF60A5FA)); Text("카드/플랫폼", fontSize = 9.sp, color = muted) }
                                 if (cashFare > 0) { Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("\uD83D\uDCB5 ${String.format("%,d", cashFare)}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFBBF24)); Text("현금(내 몫)", fontSize = 9.sp, color = muted) } }
                                 if (bonus > 0) { Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("🎁 ${String.format("%,d", bonus)}", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = accent); Text("보너스(프로모·호출료)", fontSize = 9.sp, color = muted) } }
+                            }
+                            if (extraSum > 0) {
+                                Text("🏆 퀘스트 ${String.format("%,d", extraSum)}원 포함 (운행 수·평균에는 안 들어가요)", fontSize = 11.sp, color = accent,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                             }
                             // [v21] #4 지출·운행 통합: 같은 기간 지출·순수익
                             run {
@@ -891,10 +950,27 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                         }
                     }
                 }
+                if (getFilterDate() != null) {
+                    TextButton(onClick = { showAddQuest = true }, modifier = Modifier.padding(horizontal = 8.dp)) { Text("🏆 퀘스트 직접 추가", fontSize = 12.sp, color = accent) }
+                }
                 if (isLoading) { Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = accent) } }
-                else if (trips.isEmpty()) { Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("\uD83D\uDE96", fontSize = 48.sp); Spacer(Modifier.height(12.dp)); Text("운행 기록이 없어요", fontSize = 14.sp, color = muted) } } }
+                else if (trips.isEmpty() && extras.isEmpty()) { Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Column(horizontalAlignment = Alignment.CenterHorizontally) { Text("\uD83D\uDE96", fontSize = 48.sp); Spacer(Modifier.height(12.dp)); Text("운행 기록이 없어요", fontSize = 14.sp, color = muted) } } }
                 else {
                     LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // [2026-12-03] 퀘스트 줄 — 운행과 모양을 다르게. 눌러서 삭제한다.
+                        itemsIndexed(extras) { _, x ->
+                            Card(modifier = Modifier.fillMaxWidth().clickable { deletingExtra = x }, colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = 0.10f)), shape = RoundedCornerShape(10.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(modifier = Modifier.size(34.dp).background(accent.copy(alpha = 0.2f), androidx.compose.foundation.shape.CircleShape), contentAlignment = Alignment.Center) { Text("🏆", fontSize = 15.sp) }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("${x.platform} 퀘스트 · ${x.title}", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = AppTheme.text, maxLines = 1)
+                                        Text("${x.time}" + (if (x.source == "manual") " · 직접 입력" else "") + "  (운행 아님)", fontSize = 11.sp, color = muted)
+                                    }
+                                    Text("+${String.format("%,d", x.amount)}원", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = accent)
+                                }
+                            }
+                        }
                         itemsIndexed(trips) { _, trip ->
                             Card(modifier = Modifier.fillMaxWidth().clickable { editingTrip = trip; editDest = trip.destination; editOrigin = trip.origin; editFare = if (trip.fare > 0) trip.fare.toString() else ""; editPaymentType = trip.paymentType; editPlatform = trip.platform; editHour = trip.time.split(":").getOrElse(0) { "" }; editMinute = trip.time.split(":").getOrElse(1) { "" }; editDate = trip.rawDate.ifEmpty { todayStr }; editTip = if (trip.tip > 0) trip.tip.toString() else ""; editToll = if (trip.toll > 0) trip.toll.toString() else ""; editPromo = if (trip.promo > 0) trip.promo.toString() else ""; editPromoType = trip.promoType.ifBlank { "프로모션" }; showEditDialog = true }, colors = CardDefaults.cardColors(containerColor = card), shape = RoundedCornerShape(10.dp)) {
                                 Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
