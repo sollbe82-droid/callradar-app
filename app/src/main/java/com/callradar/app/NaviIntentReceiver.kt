@@ -2774,6 +2774,11 @@ class NaviIntentReceiver : AccessibilityService() {
                 /* [2026-11-15] 귀로 알림 — 결제가 끝난 지금이 기사가 다음을 정하는 순간이다.
                  *  거점 밖에서 끝났을 때만 뜬다. 조회·표시는 HomewardAlert 가 자기 스레드에서
                  *  하므로 이 마감 경로를 붙잡지 않는다. 결제 화면이 걷히도록 1.5초 기다린다. */
+                /* [2026-12-05] 직접결제로 끝나 0원이면 5분 뒤 다시 본다. 카드면 결제 알림이 그 사이 채운다.
+                 *  그래도 0원이면 현금으로 보고 한 번 묻는다(CashAsk 머리말). 길빵/예약은 종료 팝업이 따로 묻는다. */
+                if (actualFare <= 0 && !tripPlatform.contains("길빵")) {
+                    try { com.callradar.app.CashAsk.schedule(this, tripId, tripPlatform.ifBlank { lastTaxiPlatform }) } catch (e: Exception) {}
+                }
                 if (lat != 0.0 || lng != 0.0) {
                     try {
                         com.callradar.app.HomewardAlert.schedule(

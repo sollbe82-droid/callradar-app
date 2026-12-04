@@ -943,9 +943,9 @@ private fun MoreHome(userId: String, onLogout: () -> Unit, onOpenDailySettlement
                 Spacer(Modifier.height(4.dp))
                 Text("· 손가락은 그냥 통과해요\n· 결제·요금 확인 화면이 닫힌 뒤에 떠요\n· 거점 안에서 끝난 운행엔 안 떠요", fontSize = 12.sp, color = AppTheme.muted)
                 Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(0 to "끔", 3 to "3초", 5 to "5초", 8 to "8초", 10 to "10초").forEach { (v, lb) ->
-                        FilterChip(selected = pick == v, onClick = { pick = v }, label = { Text(lb, fontSize = 11.sp) })
+                        FilterChip(selected = pick == v, onClick = { pick = v }, label = { Text(lb, fontSize = 11.sp, maxLines = 1, softWrap = false) })
                     }
                 }
             } },

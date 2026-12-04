@@ -143,9 +143,9 @@ fun SimpleMenuScreen(
                             Spacer(Modifier.height(4.dp))
                             Text("· 손가락은 그냥 통과해요 — 택시앱 버튼을 가리지 않습니다\n· 거점 안에서 끝난 운행엔 안 떠요\n· 추천할 동네가 하나도 없으면 안 떠요", fontSize = 11.sp, color = muted, lineHeight = 16.sp)
                             Spacer(Modifier.height(14.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 listOf(0 to "끔", 3 to "3초", 5 to "5초", 8 to "8초", 10 to "10초").forEach { (v, lb) ->
-                                    FilterChip(selected = hsec == v, onClick = { hsec = v }, label = { Text(lb, fontSize = 11.sp) },
+                                    FilterChip(selected = hsec == v, onClick = { hsec = v }, label = { Text(lb, fontSize = 11.sp, maxLines = 1, softWrap = false) },
                                         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = accent, selectedLabelColor = androidx.compose.ui.graphics.Color.Black, containerColor = AppTheme.surface2, labelColor = muted))
                                 }
                             }

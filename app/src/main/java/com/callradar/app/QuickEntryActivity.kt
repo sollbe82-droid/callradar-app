@@ -48,15 +48,16 @@ class QuickEntryActivity : ComponentActivity() {
         val ocrFare = intent.getIntExtra("ocr_fare", 0)      // [v24] 종료 OCR가 뽑은 금액(ai)
         val ocrRaw = intent.getStringExtra("ocr_raw") ?: ""  // [v24] 종료 화면 원문(학습용)
         val startPlatform = intent.getStringExtra("start_platform") ?: ""  // [v43] 시작 때 판별된 플랫폼(팝업 기본값)
+        val payDefault = intent.getStringExtra("pay_default") ?: ""        // [2026-12-05] 현금 확인 카드(CashAsk)에서 열면 "cash"
         val userId = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getString("user_id", "") ?: ""
         if (userId.isEmpty() || (tripId <= 0 && localId <= 0)) { finish(); return }
-        setContent { QuickEntry(tripId, localId, dest, userId, ocrFare, ocrRaw, startPlatform) { finish() } }
+        setContent { QuickEntry(tripId, localId, dest, userId, ocrFare, ocrRaw, startPlatform, payDefault) { finish() } }
     }
 }
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun QuickEntry(tripId: Int, localId: Long, dest: String, userId: String, ocrFare: Int, ocrRaw: String, startPlatform: String = "", onClose: () -> Unit) {
+private fun QuickEntry(tripId: Int, localId: Long, dest: String, userId: String, ocrFare: Int, ocrRaw: String, startPlatform: String = "", payDefault: String = "", onClose: () -> Unit) {
     val accent = Color(0xFFF59E0B); val green = Color(0xFF10B981); val muted = Color(0xFF6B7280)
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
@@ -68,7 +69,7 @@ private fun QuickEntry(tripId: Int, localId: Long, dest: String, userId: String,
     // 마지막 쓴 플랫폼·결제 기억 (다중플랫폼 기사도 매번 안 고르게)
     // [v43] 종료 팝업 플랫폼 기본값 = 시작 때 판별된 플랫폼(카카오T 등 자동판별 또는 길빵/예약). 값 없을 때만 마지막 사용값.
     var platform by remember { mutableStateOf(if (startPlatform.isNotBlank()) startPlatform else (qPrefs.getString("last_platform", "") ?: "")) }
-    var payType by remember { mutableStateOf(qPrefs.getString("last_paytype", "card") ?: "card") }
+    var payType by remember { mutableStateOf(payDefault.ifBlank { qPrefs.getString("last_paytype", "card") ?: "card" }) }
     var showExtra by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     // [v43] 직접결제 카드승인(택시투데이 등) 금액 자동 프리필. 팝업이 뜬 뒤 결제돼도 최대 120초 감시해 채움.
