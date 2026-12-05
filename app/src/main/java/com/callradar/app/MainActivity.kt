@@ -243,7 +243,7 @@ class MainActivity : ComponentActivity() {
             val wantFloating = p0.getBoolean("floating_on", false)
             val working = p0.getLong("work_start", 0L) > 0L
             if (wantFloating && working && isOverlayGranted()) {
-                try { startService(Intent(this, FloatingTripService::class.java)) } catch (e: Exception) {}
+                try { FloatingTripService.showIfWanted(this, "앱 실행·근무중") } catch (e: Exception) {}
             }
         }
         // 서버 웜업 (슬립 깨우기) — 타임아웃 없으면 무한 대기/소켓 누수

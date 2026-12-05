@@ -356,7 +356,7 @@ class NaviIntentReceiver : AccessibilityService() {
                 /* [2026-12-01] 여기는 **근무 중(working)** 일 때만 도는 자리다. 그래도 raw startService 는
                  *  쓰지 않는다 — 그러면 '플로팅 사용' 설정을 꺼둔 기사에게도 배지가 뜬다.
                  *  11/29 에 showIfWanted 를 만들어 놓고 이 호출만 옛날 것으로 남아 있었다. */
-                try { com.callradar.app.FloatingTripService.showIfWanted(this) } catch (e: Exception) {}
+                try { com.callradar.app.FloatingTripService.showIfWanted(this, "접근성 재연결·근무중") } catch (e: Exception) {}
                 // [v50 배지 자가복구] OS가 접근성을 죽였다 살린 경우, 진행 중이던 운행 화면을 즉시 재스캔해
                 //   트립을 이어받아 배지를 다시 켠다(놓쳐서 카드알림으로만 잡히던 것 방지). 활성 콜 화면일 때만 동작.
                 Handler(Looper.getMainLooper()).postDelayed({
@@ -415,7 +415,7 @@ class NaviIntentReceiver : AccessibilityService() {
              *    ② 운행 시작        → 트립 생성 지점(아래 showIfWanted)
              *  근무 중이면 이 자리에서도 띄운다 — 퇴근 전에 접근성이 죽었다 살아난 경우다. */
             val working = getSharedPreferences("callradar_prefs", MODE_PRIVATE).getLong("work_start", 0L) > 0L
-            if (working) { try { com.callradar.app.FloatingTripService.showIfWanted(this) } catch (e: Exception) {} }
+            if (working) { try { com.callradar.app.FloatingTripService.showIfWanted(this, "택시앱 첫 이벤트·근무중") } catch (e: Exception) {} }
         } catch (e: Exception) {} }
         val now = System.currentTimeMillis()
 
@@ -2064,7 +2064,7 @@ class NaviIntentReceiver : AccessibilityService() {
                     try { com.callradar.app.WorkSegments.open(this, now) } catch (e: Exception) {}   // [v93] 자동출근도 구간을 남긴다
                     /* [2026-11-29] 운행이 시작되면 플로팅을 띄운다(설정이 켜져 있을 때만).
                      *  대표 지적대로 '출근 눌렀을 때'와 '콜이 잡혔을 때' 둘 다에서 뜬다. */
-                    try { com.callradar.app.FloatingTripService.showIfWanted(this) } catch (e: Exception) {}
+                    try { com.callradar.app.FloatingTripService.showIfWanted(this, "운행 시작") } catch (e: Exception) {}
                 }
                 // [v93] ps > 0L(일시정지 → 자동 재개) 분기 삭제.
                 //  자동기록은 오탐이 난다(플랫폼 대기화면 스침, 즉시취소 콜 등). 트립이 '생겼다'는 것만으로

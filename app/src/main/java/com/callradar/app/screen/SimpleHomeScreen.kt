@@ -275,7 +275,8 @@ fun SimpleHomeScreen(
                                  *  켜도 이중 누적이 나지 않는다. 미터 주인은 출근을 누른 폰 그대로다. */
                                 if (rws > 0L && pauseStart == 0L) startMeter()
                                 if (rws == 0L) { stopMeter(); prefs.edit().putBoolean("meter_local", false).putFloat("work_distance_m", 0f).putLong("last_work_end", System.currentTimeMillis()).apply(); workDist = 0f
-                                    try { com.callradar.app.WorkSegments.close(context, System.currentTimeMillis()) } catch (e: Exception) {}   // [2026-12-03] 다른 폰 퇴근도 구간을 닫는다
+                                    try { com.callradar.app.WorkSegments.close(context, System.currentTimeMillis()) } catch (e: Exception) {}
+                                    com.callradar.app.FloatingTripService.hideIfIdle(context, "다른 폰 퇴근")   // [2026-12-03] 다른 폰 퇴근도 구간을 닫는다
                                 }
                 }
             } catch (e: Exception) {}
@@ -297,7 +298,7 @@ fun SimpleHomeScreen(
         com.callradar.app.WorkResume.clear(context)   // [v93] 새 출근 → 지난 자동 재개 안내는 끝난 얘기
         com.callradar.app.WorkSegments.open(context, t)
         // [2026-11-29] 출근 → 플로팅 띄우기 (설정이 켜져 있을 때만)
-        try { com.callradar.app.FloatingTripService.showIfWanted(context) } catch (e: Exception) {}
+        try { com.callradar.app.FloatingTripService.showIfWanted(context, "출근 버튼(간편)") } catch (e: Exception) {}
         /* [죽은 코드 수정] 자동마감은 work_max_hours > 0 일 때만 걸린다. 그런데 그 값을 켜는 UI 가
          *  클래식 홈에만 있어서(HomeScreen.kt:1236), 간편모드만 쓴 기사는 평생 0 이다.
          *  → 예약을 넣어도 아무 일이 없었다.

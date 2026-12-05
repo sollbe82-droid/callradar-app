@@ -109,11 +109,15 @@ class FloatingTripService : Service() {
          *    ① 출근을 눌렀을 때        → HomeScreen/간편홈의 출근 처리
          *    ② 운행이 시작됐을 때      → NaviIntentReceiver 가 트립을 만들 때
          *  권한이 없거나 설정이 꺼져 있으면 아무 일도 하지 않는다 — 조용히 넘어간다. */
-        fun showIfWanted(ctx: Context) {
+        fun showIfWanted(ctx: Context, why: String = "") {
             try {
                 val p = ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
                 if (!p.getBoolean("floating_on", false)) return
                 if (!android.provider.Settings.canDrawOverlays(ctx)) return
+                /* [2026-12-05 기사 1412 "재부팅해도 플로팅이 자동 실행"] 누가 띄웠는지 남긴다.
+                 *  지금까지 띄운 이유가 로그에 없어서 '출근 상태가 남아서'인지 '콜을 잡아서'인지 가릴 수 없었다.
+                 *  이미 떠 있으면(instance) 남기지 않는다 — 운행마다 찍히면 소음이다. */
+                if (instance == null) floatLog(ctx, "FLOAT_SHOW", "${why.ifBlank { "?" }} | 근무중=${p.getLong("work_start", 0L) > 0L}")
                 ctx.startService(Intent(ctx, FloatingTripService::class.java))
             } catch (e: Exception) {}
         }
@@ -121,6 +125,32 @@ class FloatingTripService : Service() {
         /* 퇴근하면 내린다. 설정(floating_on)은 그대로 두므로 다음 출근 때 다시 뜬다. */
         fun hide(ctx: Context) {
             try { ctx.stopService(Intent(ctx, FloatingTripService::class.java)) } catch (e: Exception) {}
+        }
+
+        /** 자동퇴근·다른 폰 퇴근처럼 **화면 밖에서** 근무가 끝났을 때. 손님을 태운 수동 운행 중이면 남긴다. */
+        fun hideIfIdle(ctx: Context, why: String) {
+            try {
+                val p = ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+                if (p.getBoolean("ride_active", false)) return
+                if (instance != null) floatLog(ctx, "FLOAT_HIDE", why)
+                hide(ctx)
+            } catch (e: Exception) {}
+        }
+
+        private fun floatLog(ctx: Context, event: String, detail: String) {
+            Thread {
+                try {
+                    val uid = ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getString("user_id", null) ?: return@Thread
+                    val j = org.json.JSONObject().apply { put("user_id", uid); put("event", event); put("detail", detail) }
+                    val c = (java.net.URL("${Endpoint.base}/api/debug/log").openConnection().apply {
+                        Auth.tok?.let { t -> if (t.isNotBlank()) setRequestProperty("Authorization", "Bearer $t") }
+                    } as java.net.HttpURLConnection).apply {
+                        requestMethod = "POST"; setRequestProperty("Content-Type", "application/json")
+                        doOutput = true; connectTimeout = 5000; readTimeout = 5000
+                    }
+                    c.outputStream.write(j.toString().toByteArray()); c.responseCode; c.disconnect()
+                } catch (e: Exception) {}
+            }.start()
         }
     }
 

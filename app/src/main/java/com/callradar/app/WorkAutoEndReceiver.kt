@@ -198,6 +198,9 @@ class WorkAutoEndReceiver : BroadcastReceiver() {
 
         // 거리 미터 서비스 중지
         try { context.stopService(Intent(context, WorkSessionService::class.java)) } catch (e: Exception) {}
+        /* [2026-12-05 기사 1412] 자동퇴근인데 **플로팅은 안 내렸다.** 퇴근 버튼만 내리고 있었다.
+         *  그래서 아침에 자동퇴근된 뒤에도 배지가 떠 있어 '혼자 실행된다'로 보였다. */
+        FloatingTripService.hideIfIdle(context, "자동퇴근")
 
         // 알림
         notifyAutoEnd(context, grossMin, maxHours)
