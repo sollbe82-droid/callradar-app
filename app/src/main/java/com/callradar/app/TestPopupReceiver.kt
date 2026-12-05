@@ -19,6 +19,12 @@ import android.content.Intent
  */
 class TestPopupReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent?) {
+        /* [2026-12-05] 현금 확인 카드 검사용 — 5분·서버 조회를 건너뛰고 바로 띄운다.
+         *  adb shell am broadcast -a com.callradar.app.TEST_CASHASK -n com.callradar.app/.TestPopupReceiver --ei trip 0 */
+        if (intent?.action == "com.callradar.app.TEST_CASHASK") {
+            CashAsk.showForTest(ctx.applicationContext, intent.getIntExtra("trip", 0), intent.getStringExtra("plat") ?: "카카오T")
+            return
+        }
         if (intent?.action != "com.callradar.app.TEST_HOMEWARD") return
         val sec = intent.getIntExtra("sec", 8)
         /* 브로드캐스트의 ctx 는 onReceive 가 끝나면 쓸 수 없다(ReceiverRestrictedContext).

@@ -55,6 +55,9 @@ object CashAsk {
         ui.postDelayed(r, DELAY_MS)
     }
 
+    /** 검사용: 기다림·서버 조회 없이 바로 띄운다(TestPopupReceiver). */
+    fun showForTest(ctx: Context, tripId: Int, platform: String) { ui.post { show(ctx, tripId, platform) } }
+
     private fun check(ctx: Context, tripId: Int, platform: String) {
         Thread {
             try {
