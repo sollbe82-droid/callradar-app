@@ -769,6 +769,16 @@ python C:\CallRadar\_video\yt_auth.py     → _video/auth_url.txt 에 URL 을 �
   조회 도구: `_q/q.js <sql파일> <출력파일>` (`;;` 로 쿼리 구분. PowerShell 리다이렉트는 한글이 깨지니 출력파일로 받는다).
   ★ 이 DB 주소는 채팅에 한 번 노출됐다 — 비밀번호 재발급 권고(대표 몫).
 
+### 12/07 새벽 추가 (155 에 포함, 미출시)
+- **토큰 null 의 진짜 원인**: `Auth.load` 가 MainActivity 에만 있었다 → 재부팅으로 서비스만 살아나면 그날 전부 무토큰.
+  `onServiceConnected` 에서 load + 없으면 `reissue`(로그 `TOKEN_HEAL`). 155 가 퍼진 뒤 token-stats 무토큰이 0 에 가까워지면 `PARAM_GUARD_ALL=true`.
+- **호출료·통행료 입력 창은 기본홈 근무카드 안에만 있었다** → 간편홈(`CallFeeReminder`)·퇴근상태에도 한 줄. 7일 150건 미입력의 원인.
+- **팁은 매출에서 뺀다(2026-08-23 결정, `_fixtip.js`)**. 기록화면만 더하고 있어 어긋났다 → 앱도 fare+promo+toll.
+- **0원 6시간+ 운행은 유령** → 서버 PUT 이 0분(auto_closed)으로 접는다. 과거 36건 접음(원래 ended_at 은 debug_logs `GHOST_LONG_FOLD`).
+- 아침 알림 `DailyNudge`(10:10 KST, 하루 1회, 빈 게 없고 월요일 아니면 안 보냄) ← `/api/nudge/:uid`. 테스트: `TEST_NUDGE` 브로드캐스트.
+- 출근 시 접근성 꺼짐 안내 `AccStartGuard`(하루 1회, 미허가 원스토어 계정 제외). CashAsk 는 자동결제 0원도 "금액이 비어 있어요"로 묻는다.
+- 스팟분석 캐시 0.02°·6시간(매번 4~6초였다).
+
 ## ★★ 멈추는 건 대표가 정한다 (2026-08-29 대표 지시)
 > "쉬어라 자라 이런 말 하지 마라. 내가 멈추기 전엔 계속 하는 것이다."
 
