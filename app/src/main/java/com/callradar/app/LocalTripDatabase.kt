@@ -158,9 +158,9 @@ class LocalTripDatabase(context: Context) : SQLiteOpenHelper(context, "callradar
     // [v31 fix-C] synced됐지만 금액이 서버에 안 올라간 행 → PUT /api/trips/{server_id}로 금액 반영.
     fun syncFareUpdates() {
         val rows = try {
-            val out = mutableListOf<Triple<Long, Int, Pair<Int, String>>>()
-            readableDatabase.query("local_trips", arrayOf("id", "server_id", "fare", "platform"), "status=?", arrayOf("fare_pending"), null, null, null).use {
-                while (it.moveToNext()) out.add(Triple(it.getLong(0), it.getInt(1), Pair(it.getInt(2), it.getString(3) ?: "")))
+            val out = mutableListOf<Triple<Long, Int, Triple<Int, String, String>>>()
+            readableDatabase.query("local_trips", arrayOf("id", "server_id", "fare", "platform", "user_id"), "status=?", arrayOf("fare_pending"), null, null, null).use {
+                while (it.moveToNext()) out.add(Triple(it.getLong(0), it.getInt(1), Triple(it.getInt(2), it.getString(3) ?: "", it.getString(4) ?: "")))
             }
             out
         } catch (e: Exception) { return }
@@ -168,7 +168,8 @@ class LocalTripDatabase(context: Context) : SQLiteOpenHelper(context, "callradar
             if (serverId <= 0) continue
             Thread {
                 try {
-                    val json = JSONObject().apply { if (fp.first > 0) put("fare", fp.first); if (fp.second.isNotBlank()) put("platform", fp.second) }
+                    // [2026-12-06] user_id 를 안 실어서 서버가 0건 갱신하고 200 을 줬다 → 금액 유실. 반드시 싣는다.
+                    val json = JSONObject().apply { if (fp.third.isNotBlank()) put("user_id", fp.third); if (fp.first > 0) put("fare", fp.first); if (fp.second.isNotBlank()) put("platform", fp.second) }
                     val conn = (URL("$SERVER_URL/api/trips/$serverId").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply {
                         requestMethod = "PUT"; setRequestProperty("Content-Type", "application/json; charset=utf-8"); doOutput = true; connectTimeout = 30000; readTimeout = 30000
                     }
