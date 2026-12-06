@@ -1426,6 +1426,22 @@ class NaviIntentReceiver : AccessibilityService() {
                             .find(allText)?.groupValues?.get(1) ?: ""
                         val distTxt = Regex("""([0-9.]{1,6})\s*km\s*•\s*(\d{1,3})\s*분""").find(allText)?.value ?: ""
                         val key = "$net/$whenTxt"
+                        /* ★ [2026-12-06] 읽기만 하고 서버로 안 보내던 것을 보낸다.
+                         *  12/02·12/03·12/06 예약 10,000원이 전부 운행에 안 붙었다. 서버엔 예약을 받아
+                         *  그 시각 ±40분 우버 운행에 붙이는 기능(/api/uber-reserve)이 이미 있었는데 앱이 안 불렀다.
+                         *  금액은 공제 역산을 100원 단위로(9,725 → 10,000) — 서버 알림 경로와 같은 규칙이다.
+                         *  시각을 못 읽은 화면은 보내지 않는다(어느 운행에 붙일지 근거가 없다). */
+                        val wm = Regex("""(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.,?\s*(오전|오후|AM|PM)\s*(\d{1,2}):(\d{2})""").find(allText)
+                        if (wm != null && key != lastReserveKey) {
+                            try {
+                                var hh = wm.groupValues[5].toInt(); val pm = wm.groupValues[4] == "오후" || wm.groupValues[4] == "PM"
+                                if (pm && hh < 12) hh += 12; if (!pm && hh == 12) hh = 0
+                                val date = String.format("%s-%02d-%02d", wm.groupValues[1], wm.groupValues[2].toInt(), wm.groupValues[3].toInt())
+                                val hm = String.format("%02d:%s", hh, wm.groupValues[6])
+                                val gross = Math.round(net / 0.9725 / 100.0).toInt() * 100
+                                postUberReserve(date, hm, gross, distTxt)
+                            } catch (e: Exception) {}
+                        }
                         if (key != lastReserveKey) {
                             lastReserveKey = key
                             sendDebugLog("UBER_RESERVE",
@@ -1892,6 +1908,28 @@ class NaviIntentReceiver : AccessibilityService() {
      * 그 시각에 가장 가까운 그날 운행이고, 이미 promo 가 있으면 붙이지 않는다.
      * 금액은 그대로 보낸다(퀘스트는 공제가 없다).
      */
+    /** 우버 예약 → 서버 보관. 붙이는 건 서버가 운행이 생긴 뒤 한다(±40분). 같은 예약은 서버가 한 번만 받는다. */
+    private fun postUberReserve(date: String, hhmm: String, amount: Int, dist: String) {
+        questPostExec.execute {
+            try {
+                val uid = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getString("user_id", "") ?: ""
+                if (uid.isBlank() || amount !in 500..200000) return@execute
+                val km = Regex("""([0-9.]+)\s*km""").find(dist)?.groupValues?.get(1)?.toDoubleOrNull()
+                val mn = Regex("""(\d+)\s*분""").find(dist)?.groupValues?.get(1)?.toIntOrNull()
+                val json = JSONObject().apply {
+                    put("user_id", uid); put("date", date); put("time", hhmm); put("amount", amount)
+                    if (km != null) put("km", km); if (mn != null) put("min", mn)
+                }
+                val conn = (URL("$SERVER_URL/api/uber-reserve").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply {
+                    requestMethod = "POST"; setRequestProperty("Content-Type", "application/json")
+                    doOutput = true; connectTimeout = 8000; readTimeout = 8000
+                }
+                conn.outputStream.write(json.toString().toByteArray()); conn.responseCode; conn.disconnect()
+                sendDebugLog("UBER_RESERVE_SENT", "$date $hhmm ₩$amount")
+            } catch (e: Exception) {}
+        }
+    }
+
     private fun postQuestReward(date: String, hhmm: String, amount: Int, title: String) {
         questPostExec.execute {
             try {
