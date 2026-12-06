@@ -246,6 +246,7 @@
              신고했고, specialUse 는 심사에서 막힌 이력). 그래서 15분마다 깨워
              죽어 있던 시간을 줄인다. 알림 없음, 권한 추가 없음. -->
         <receiver android:name=".AccKeepAliveReceiver" android:exported="false" />
+        <receiver android:name=".ReserveAlertReceiver" android:exported="false" />
 </application>
 
 </manifest>

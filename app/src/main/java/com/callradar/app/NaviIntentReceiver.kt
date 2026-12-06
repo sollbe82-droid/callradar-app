@@ -340,6 +340,7 @@ class NaviIntentReceiver : AccessibilityService() {
          *  이 서비스가 죽어도 알람은 AlarmManager 에 남아 15분 뒤 프로세스를 깨운다.
          *  막는 장치가 아니라 **죽어 있던 시간을 줄이는** 장치다(평균 469분 → 최대 15분 목표). */
         try { if (AccKeepAlive.wanted(this)) AccKeepAlive.schedule(this) } catch (e: Exception) {}
+        try { com.callradar.app.ReserveAlert.rearm(this) } catch (e: Exception) {}   // 재부팅으로 지워진 예약 알람 다시 걸기
         Log.d(TAG, "NaviIntentReceiver v3.1x2 연결됨 (택시앱 전용) | 앱 $appVer")
         Thread {
             Thread.sleep(5000)
@@ -1440,6 +1441,10 @@ class NaviIntentReceiver : AccessibilityService() {
                                 val hm = String.format("%02d:%s", hh, wm.groupValues[6])
                                 val gross = Math.round(net / 0.9725 / 100.0).toInt() * 100
                                 postUberReserve(date, hm, gross, distTxt)
+                                /* [2026-12-06 대표] 앱을 안 열어도 알림창에서 보이게 — 등록 즉시 1번, 1시간 전 1번 */
+                                val rkm = Regex("""([0-9.]+)\s*km""").find(distTxt)?.groupValues?.get(1)?.toDoubleOrNull()
+                                val rmin = Regex("""(\d+)\s*분""").find(distTxt)?.groupValues?.get(1)?.toIntOrNull()
+                                try { com.callradar.app.ReserveAlert.onCaptured(this, date, hm, gross, rkm, rmin) } catch (e: Exception) {}
                             } catch (e: Exception) {}
                         }
                         if (key != lastReserveKey) {
