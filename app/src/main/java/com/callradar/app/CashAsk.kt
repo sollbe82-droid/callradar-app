@@ -45,6 +45,8 @@ object CashAsk {
     private var pending: Runnable? = null
     private var view: View? = null
     private var wm: WindowManager? = null
+    @Volatile private var lastPay = ""
+    private fun isDirect() = lastPay == "direct" || lastPay == "cash" || lastPay.isBlank()
 
     fun schedule(ctx: Context, tripId: Int, platform: String) {
         if (tripId <= 0) return
@@ -74,6 +76,8 @@ object CashAsk {
                     if (o.optInt("id") != tripId) continue
                     val sum = o.optInt("fare") + o.optInt("promo") + o.optInt("tip")
                     if (sum > 0) return@Thread                 // 카드 알림 등으로 이미 채워졌다 → 묻지 않는다
+                    /* [2026-12-07] 자동결제 운행도 0원이면 묻는다 — 그때는 '현금'이 아니라 '금액이 비어 있다'로 묻는다. */
+                    lastPay = o.optString("payment_type", "")
                     ui.post { showWhenFree(ctx, tripId, o.optString("platform", platform), 0L) }
                     return@Thread
                 }
@@ -108,11 +112,11 @@ object CashAsk {
                 }
             }
             box.addView(TextView(ctx).apply {
-                text = "💵 방금 운행, 현금으로 받으셨나요?"
+                text = if (isDirect()) "💵 방금 운행, 현금으로 받으셨나요?" else "🧾 방금 운행 금액이 비어 있어요"
                 setTextColor(Color.WHITE); textSize = 16f; gravity = Gravity.CENTER
             })
             box.addView(TextView(ctx).apply {
-                text = "${platform.ifBlank { "직접결제" }} · 금액이 아직 0원이에요 (카드였으면 알림으로 자동 입력돼요)"
+                text = if (isDirect()) "${platform.ifBlank { "직접결제" }} · 금액이 아직 0원이에요 (카드였으면 알림으로 자동 입력돼요)" else "${platform.ifBlank { "운행" }} · 요금을 못 읽었어요. 지금 넣으면 매출에 바로 들어가요"
                 setTextColor(Color.parseColor("#9CA3AF")); textSize = 11f; gravity = Gravity.CENTER
                 setPadding(0, (4 * d).toInt(), 0, (10 * d).toInt())
             })
@@ -128,7 +132,7 @@ object CashAsk {
                 try {
                     ctx.startActivity(Intent(ctx, QuickEntryActivity::class.java).apply {
                         putExtra("trip_id", tripId); putExtra("start_platform", platform)
-                        putExtra("pay_default", "cash")
+                        if (isDirect()) putExtra("pay_default", "cash")
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     })
                 } catch (e: Exception) { Log.d(TAG, "입력창 실패: ${e.message}") }

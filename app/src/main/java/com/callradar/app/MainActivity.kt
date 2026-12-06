@@ -219,6 +219,7 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {}
         com.callradar.app.Auth.load(getSharedPreferences(PREFS_NAME, MODE_PRIVATE))  // [보안 v24] 저장된 토큰 로드
         ensureAuthToken()  // [보안 v24] 현재 계정 토큰 서버와 재동기화(자가치유)
+        try { com.callradar.app.DailyNudge.arm(this) } catch (e: Exception) {}   // [2026-12-07] 아침 알림
         com.callradar.app.BackupSync.restore(this) { backupRestored = true }  // [v32] 기변 첫 실행 복원(로컬에 없는 키만). 완료 표시 → onStop의 pushAll이 부분데이터로 서버백업 덮는 레이스 방지
         // [v22] 카카오맵 SDK 초기화 (네이티브 앱 키는 BuildConfig=local.properties). 키 없으면 지도 화면에서 안내.
         try { if (BuildConfig.KAKAO_NATIVE_KEY.isNotBlank()) com.kakao.vectormap.KakaoMapSdk.init(this, BuildConfig.KAKAO_NATIVE_KEY) } catch (e: Exception) {}

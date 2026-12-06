@@ -350,6 +350,19 @@ class NaviIntentReceiver : AccessibilityService() {
          *  막는 장치가 아니라 **죽어 있던 시간을 줄이는** 장치다(평균 469분 → 최대 15분 목표). */
         try { if (AccKeepAlive.wanted(this)) AccKeepAlive.schedule(this) } catch (e: Exception) {}
         try { com.callradar.app.ReserveAlert.rearm(this) } catch (e: Exception) {}   // 재부팅으로 지워진 예약 알람 다시 걸기
+        /* ★ [2026-12-07] 토큰을 서비스에서도 불러온다.
+         *  Auth.load 는 MainActivity 에서만 불렸다. 재부팅·프로세스 재시작으로 **앱을 안 열고 서비스만 살아나면
+         *  토큰이 null** 이라, 그날 자동기록 요청이 전부 무토큰으로 나갔다(최신 3.5.7 기사도 무토큰으로 잡힌 이유).
+         *  저장된 게 없으면 기기 식별자로 조용히 재발급받는다(실패해도 아무것도 지우지 않는다). */
+        try {
+            val ap = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+            if (com.callradar.app.Auth.tok.isNullOrBlank()) com.callradar.app.Auth.load(ap)
+            if (com.callradar.app.Auth.tok.isNullOrBlank()) Thread {
+                val ok = com.callradar.app.Auth.reissue(this, ap)
+                sendDebugLog("TOKEN_HEAL", if (ok) "서비스 시작 시 토큰 재발급 성공" else "재발급 실패(무토큰 유지)")
+            }.start()
+        } catch (e: Exception) {}
+        try { com.callradar.app.DailyNudge.arm(this) } catch (e: Exception) {}   // 아침 알림(빈 금액·주간 성적)
         Log.d(TAG, "NaviIntentReceiver v3.1x2 연결됨 (택시앱 전용) | 앱 $appVer")
         Thread {
             Thread.sleep(5000)

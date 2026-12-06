@@ -287,6 +287,7 @@ fun SimpleHomeScreen(
     LaunchedEffect(Unit) { if (workStart > 0L) { com.callradar.app.WorkAutoEnd.schedule(context, workStart, prefs.getInt("work_max_hours", 15)); if (pauseStart == 0L && prefs.getBoolean("meter_local", false) && distEnabled) startMeter() } }
 
     val doStart = {
+        com.callradar.app.AccStartGuard.check(context)   // [2026-12-07] 자동기록 꺼진 채 출근 → 하루 한 번 안내
         val t = System.currentTimeMillis(); workStart = t; pausedTotal = 0L; pauseStart = 0L; nowTick = t
         val dayKey = workDayKey(); val newDay = prefs.getLong("work_day_key", 0L) != dayKey
         // [km폭주 수정③] meter_local=true → 이 폰이 미터 소유자(로컬 출근). pull은 미터 안 켜므로 소유폰만 거리 누적.

@@ -1587,6 +1587,7 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                                     com.callradar.app.WorkSegments.open(context, t)
                                     pushWorkSession(t, 0L, 0L, todayFare); com.callradar.app.Telemetry.log(context, "shift_start", "home"); com.callradar.app.WorkAutoEnd.schedule(context, t, maxHours)
                                     // [2026-11-29] 출근 → 플로팅 띄우기 (설정이 켜져 있을 때만)
+                                    com.callradar.app.AccStartGuard.check(context)   // [2026-12-07] 자동기록 꺼진 채 출근 → 하루 한 번 안내
                                     try { com.callradar.app.FloatingTripService.showIfWanted(context, "출근 버튼") } catch (e: Exception) {}; com.callradar.app.TimingLog.send(context, "shift_start"); if (distEnabled) startMeter(); if (prefs.getBoolean("voice_on", false) && homeBrief.isNotBlank()) homeTts?.speak(homeBrief, TextToSpeech.QUEUE_FLUSH, null, "brief") }, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = green), shape = RoundedCornerShape(12.dp)) { Text("🟢 출근 (근무 시작)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp) }
                             } else {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
