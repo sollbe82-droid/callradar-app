@@ -153,6 +153,15 @@ class NaviIntentReceiver : AccessibilityService() {
     @Volatile private var recentFinalTripId = -1
     @Volatile private var recentFinalFare = 0
     @Volatile private var recentFinalAt = 0L
+    /* ★ [2026-12-06] 카카오 자동결제 0원 이어받기.
+     *  '운행 완료'를 누른 순간엔 요금이 화면에 없어 0원으로 마감되고, 뒤이어 뜨는 '자동결제 완료' 화면이
+     *  300초 복구창으로 금액을 채운다(7일 302건 중 234건). 그런데 **다음 콜을 바로 잡으면 새 운행 시작이
+     *  복구창을 닫아 68건(22%)이 0원으로 남았다.**
+     *  다음 손님이 **아직 안 탔다면** 그 사이에 뜨는 '자동결제 완료' 금액은 직전 운행 것일 수밖에 없다
+     *  (새 운행의 자동결제 화면은 탑승·운행 뒤에야 뜬다). 그래서 탑승 전까지만 직전 0원 운행에 붙인다. */
+    @Volatile private var carryZeroTripId = -1
+    @Volatile private var carryZeroAt = 0L
+    @Volatile private var recentFinalPlat = ""
     @Volatile private var tripDestUpdateInFlight = false
     // [v50 화면주소] 네비 헤더에서 긁은 실제 주소(POI/도로명). GPS 지오코딩보다 정확 → 우선 사용.
     //   탑승 전 화면 = 픽업(출발) 주소, 탑승 후 화면 = 목적지 주소.
@@ -1091,6 +1100,18 @@ class NaviIntentReceiver : AccessibilityService() {
 
             // [#4116 미터기 수정결제] 방금 마감한 트립이 있는데, 최종 확인화면 금액이 다르면 그 값으로 갱신.
             //  예: '손님이 직접결제 하셨나요? 미터기 4,800'으로 마감 → 기사가 '입력하신 요금이 맞습니까? 7,800' 수정결제 → 7,800으로 갱신.
+            if (carryZeroTripId > 0) {
+                if (System.currentTimeMillis() - carryZeroAt > 600000L || passengerBoarded) {
+                    carryZeroTripId = -1   // 10분이 지났거나 새 손님이 탔다 → 더는 직전 운행 화면이 아니다
+                } else if (pkg == KAKAO_TAXI && allText.contains("자동결제 완료")) {
+                    val cf = extractFare(lines, pkg)
+                    if (cf > 0) {
+                        val tid = carryZeroTripId; carryZeroTripId = -1
+                        sendDebugLog("FARE_FIX_CARRY", "#$tid | ${cf}원 (다음 콜 잡은 뒤 뜬 자동결제 완료)")
+                        updateTripFare(tid, cf)
+                    }
+                }
+            }
             if (recentFinalTripId > 0 && System.currentTimeMillis() - recentFinalAt < 300000L) {   // [우버0원] 복구창 300초 — 이 블록은 '수정결제 재확인' 용이다(홈 긁기는 v100에서 제거)
                 val hasFinal = allText.contains("입력하신 요금이 맞습니까") || allText.contains("자동결제 완료") || allText.contains("결제요청")
                 val finFare = extractFare(lines, pkg)
@@ -1668,6 +1689,10 @@ class NaviIntentReceiver : AccessibilityService() {
         if (!pickupFresh) { pickupKmMax = -1.0; pickupMinMax = -1 }
         pickupHintSeen = false; pickupGoneLogged = false; pickupTripId = -1
         lastUberWrittenFare = 0   // [우버0원수정] 새 트립 → 서버기록값 추적 초기화
+        if (recentFinalTripId > 0 && recentFinalFare <= 0 && recentFinalPlat.contains("카카오") &&
+            System.currentTimeMillis() - recentFinalAt < 300000L) {
+            carryZeroTripId = recentFinalTripId; carryZeroAt = recentFinalAt
+        }
         recentFinalTripId = -1    // [#4116] 새 운행 시작 → 이전 마감 요금갱신 추적 종료(교차오염 방지)
         ensureWorkStarted()       // [근무 자동출근] 자동기록만 써도 근무세션이 시작/재개되게
         originLat = lat
@@ -2598,7 +2623,7 @@ class NaviIntentReceiver : AccessibilityService() {
         try { com.callradar.app.WorkResume.resumeIfPaused(this, "자동기록 운행 완료") } catch (e: Exception) {}
         var actualFare = if (fare > 0) fare else lastDetectedFare   // [거리방어] FARE_SUSPECT_ZERO 에서 비울 수 있다
         // [#4116] 마감 직후 '입력하신 요금이 맞습니까? Y'로 기사가 수정결제하면 Y로 갱신하기 위해 잠깐 기억.
-        recentFinalTripId = tripId; recentFinalFare = actualFare; recentFinalAt = System.currentTimeMillis()
+        recentFinalTripId = tripId; recentFinalFare = actualFare; recentFinalAt = System.currentTimeMillis(); recentFinalPlat = tripPlatform
         // [v3.1x5] 끝난 자리·시각 기억 — 같은 자리에서 바로 또 생기는 2중 기록을 막는 근거.
         lastEndAt = System.currentTimeMillis()
         lastEndLat = LocationTrackingService.currentLat
