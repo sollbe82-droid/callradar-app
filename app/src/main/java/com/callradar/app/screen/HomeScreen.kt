@@ -1619,6 +1619,17 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                             TextButton(onClick = { showPastSessions = true }, modifier = Modifier.align(Alignment.CenterHorizontally), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text("📋 지난 근무 기록", fontSize = 12.sp, color = muted) }
                         }
                     }
+                    /* [2026-12-07] 퇴근 상태에서도 호출료·통행료 빈칸 한 줄 — 예전엔 출근 중 카드 안에서만 보여 자동퇴근 기사는 못 봤다. */
+                    if (workStart == 0L && (callFeeItems.isNotEmpty() || tollFeeItems.isNotEmpty())) {
+                        TextButton(onClick = { showCallFee = true }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                            val lab = when {
+                                callFeeItems.isEmpty() -> "🛣️ 통행료 ${tollFeeItems.size}건 비어 있어요 — 넣기"
+                                tollFeeItems.isEmpty() -> "🚕 호출료 ${callFeeItems.size}건 비어 있어요 — 넣기"
+                                else -> "🚕 호출료 ${callFeeItems.size}건 · 🛣️ 통행료 ${tollFeeItems.size}건 — 넣기"
+                            }
+                            Text(lab, fontSize = 13.sp, color = accent, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
 

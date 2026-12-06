@@ -520,3 +520,40 @@ private fun submitFuel(context: Context, amount: Int): Boolean {
         code in 200..299
     } catch (e: Exception) { false }
 }
+
+/* ★★ [2026-12-07] 간편 홈용 호출료·통행료 한 줄.
+ *  입력 창이 **기본 홈의 근무 카드 안(출근 중)과 수동 퇴근 때만** 떴다. 간편 홈 기사와 자동퇴근 기사는
+ *  한 번도 못 봐서 7일 동안 호출료 81건·통행료 69건이 0원으로 남았다(서버 실측).
+ *  여기서 스스로 목록을 받아 한 줄을 띄우고, 누르면 같은 팝업을 연다. 비어 있으면 아무것도 안 그린다. */
+@Composable
+fun CallFeeReminder(accent: androidx.compose.ui.graphics.Color) {
+    val context = LocalContextCompat()
+    val scope = rememberCoroutineScope()
+    var items by remember { mutableStateOf<List<CallFeeItem>>(emptyList()) }
+    var common by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var tolls by remember { mutableStateOf<List<CallFeeItem>>(emptyList()) }
+    var tollCommon by remember { mutableStateOf<List<Int>>(emptyList()) }
+    var show by remember { mutableStateOf(false) }
+    suspend fun reload() {
+        try {
+            val (a, b) = fetchCallFeePending(context); items = a; common = b
+            val (c, d) = fetchTollPending(context); tolls = c; tollCommon = d
+        } catch (e: Exception) {}
+    }
+    LaunchedEffect(Unit) { reload() }
+    if (show) {
+        CallFeeDialog(items = items, common = common, tollItems = tolls, tollCommon = tollCommon,
+            askFuel = false, onDone = { show = false; scope.launch { reload() } })
+    }
+    if (items.isNotEmpty() || tolls.isNotEmpty()) {
+        val lab = when {
+            items.isEmpty() -> "🛣️ 통행료 ${tolls.size}건 비어 있어요 — 넣기"
+            tolls.isEmpty() -> "🚕 호출료 ${items.size}건 비어 있어요 — 넣기"
+            else -> "🚕 호출료 ${items.size}건 · 🛣️ 통행료 ${tolls.size}건 — 넣기"
+        }
+        TextButton(onClick = { show = true }, modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            Text(lab, fontSize = 13.sp, color = accent, fontWeight = FontWeight.Bold)
+        }
+    }
+}

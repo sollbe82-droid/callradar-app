@@ -129,7 +129,7 @@ private fun shareDayRecordsImage(context: android.content.Context, dateLabel: St
          *  화면이 직접 세는 이 다섯 자리만 옛 방식이었다.
          *  실측 11/22: 서버 545,300원 / 화면 526,000원. 차이 19,300원 = 그날 통행료 합계.
          *  홈은 서버 값을 받아 쓰니 맞고 기록 화면만 틀려서, 두 화면이 매일 어긋났다. */
-        val total = tripsChrono.sumOf { it.fare + it.tip + it.promo + it.toll }
+        val total = tripsChrono.sumOf { it.fare + it.promo + it.toll /* 팁은 별개 소득(2026-08-23 결정) — 서버 합계와 맞춘다 */ }
         val cntLabel = "총 ${tripsChrono.size}건$range" + if (includeAmount) "  ·  ${String.format("%,d", total)}원" else ""
         c.drawText(cntLabel, padL, 210f, paint(40f, "#5DCAA5", true))
         // 컬럼 헤더 + 구분선
@@ -903,12 +903,12 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                 // 요약 (홈 스타일)
                 if (dateFilter != "전체" && (trips.isNotEmpty() || extras.isNotEmpty())) {
                     // [v58] 홈(/api/today)과 동일하게 총매출 = fare+팁+프로모(보너스). 예전 fare만 합산 → 홈과 불일치(124 6,000원차) 해소.
-                    val tripFare = trips.sumOf { it.fare + it.tip + it.promo + it.toll }
+                    val tripFare = trips.sumOf { it.fare + it.promo + it.toll /* 팁은 별개 소득(2026-08-23 결정) — 서버 합계와 맞춘다 */ }
                     val extraSum = extras.sumOf { it.amount }            // [2026-12-03] 퀘스트 — 매출엔 넣고 평균엔 안 넣는다
                     val totalFare = tripFare + extraSum
                     val bonus = trips.sumOf { it.tip + it.promo }   // 프로모션·호출료 등 보너스
                     // [v7] 현금 별도 집계 — 현금은 회사 미납부(기사 실수입), 카드/플랫폼과 분리해 보여줌
-                    val cashFare = trips.filter { it.paymentType == "cash" }.sumOf { it.fare + it.tip + it.promo + it.toll }
+                    val cashFare = trips.filter { it.paymentType == "cash" }.sumOf { it.fare + it.promo + it.toll /* 팁은 별개 소득(2026-08-23 결정) — 서버 합계와 맞춘다 */ }
                     val cardFare = totalFare - cashFare - extraSum
                     Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp), colors = CardDefaults.cardColors(containerColor = AppTheme.surface2), shape = RoundedCornerShape(10.dp)) {
                         Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
@@ -1457,8 +1457,8 @@ private fun CalendarView(userId: String) {
                 }
                 // [v19] 그날 수입·지출·순수익 요약 (마감 관리용)
                 run {
-                    val dayIncome = selectedTrips.sumOf { it.fare + it.tip + it.promo + it.toll }
-                    val dayCash = selectedTrips.filter { it.paymentType == "cash" }.sumOf { it.fare + it.tip + it.promo + it.toll }
+                    val dayIncome = selectedTrips.sumOf { it.fare + it.promo + it.toll /* 팁은 별개 소득(2026-08-23 결정) — 서버 합계와 맞춘다 */ }
+                    val dayCash = selectedTrips.filter { it.paymentType == "cash" }.sumOf { it.fare + it.promo + it.toll /* 팁은 별개 소득(2026-08-23 결정) — 서버 합계와 맞춘다 */ }
                     val dayCard = dayIncome - dayCash
                     val dayNet = dayIncome - dayExpense
                     Card(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), colors = CardDefaults.cardColors(containerColor = AppTheme.surface2), shape = RoundedCornerShape(10.dp)) {

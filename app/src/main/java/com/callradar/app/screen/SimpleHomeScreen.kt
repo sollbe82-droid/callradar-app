@@ -616,6 +616,7 @@ fun SimpleHomeScreen(
             TextButton(onClick = { try { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://open.kakao.com/o/gsyuVMCi")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) {} }) { Text("💬 톡방", fontSize = 13.sp, color = muted) }
             TextButton(onClick = onOpenMenu) { Text("☰ 메뉴", fontSize = 14.sp, color = AppTheme.text, fontWeight = FontWeight.Bold) }
         }
+        com.callradar.app.screen.CallFeeReminder(accent)   // [2026-12-07] 간편 홈에도 호출료·통행료 빈칸 한 줄
 
         // [v92] 설정 안내 카드 — 서버가 판단한 문제만 보여준다(가맹 미선택 등).
         //  high(사납금 등)는 MainActivity가 팝업으로 처리하므로 여기선 normal만.
