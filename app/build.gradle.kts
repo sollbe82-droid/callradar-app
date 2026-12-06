@@ -32,8 +32,8 @@ android {
          *  버전 코드가 앱 전체에서 유일해야 해서, 같은 내용을 프로덕션에 올리려면
          *  코드를 하나 더 써야 한다. versionName 은 3.3.9 그대로 둔다 —
          *  내용이 같은 빌드이고, 서버의 업데이트 하한 비교도 버전명으로 하기 때문이다. */
-        versionCode = 154
-        versionName = "3.5.9"
+        versionCode = 155
+        versionName = "3.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // [v22] 카카오맵 네이티브 앱 키 — local.properties의 KAKAO_NATIVE_KEY 사용(코드/깃에 하드코딩 X)
         buildConfigField("String", "KAKAO_NATIVE_KEY", "\"${keystoreProps.getProperty("KAKAO_NATIVE_KEY") ?: ""}\"")
