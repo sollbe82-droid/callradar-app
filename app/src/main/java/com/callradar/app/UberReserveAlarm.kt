@@ -154,6 +154,14 @@ object UberReserveAlarm {
         }.start()
     }
 
+    /** 시연용(더보기 '예약 알람 시연') — 알람을 울리고 3초 뒤 우버를 연다. 실제 상황과 같은 순서. */
+    fun demo(ctx: Context) {
+        val app = ctx.applicationContext
+        lastUberPi = null
+        ring(app, "✈️ 공항 예약 요청 — 지금 우버 열기", "[시연] 내일 오전 5:30 · 인천공항 · 58km · 미터기 요금 + 9725 KRW")
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ openUber(app, null) }, 3000L)
+    }
+
     /** 검사용(TestPopupReceiver TEST_UBER_OFFER) — 실제로 울리는지 본다. 원문 로그는 남기지 않는다. */
     fun test(ctx: Context) { ring(ctx, "✈️ 공항 예약 요청 — 지금 우버 열기", "[시험] 내일 오전 5:30 · Uber Taxi Airport · 미터기 요금 + 9725 KRW"); openUber(ctx, null) }
 }

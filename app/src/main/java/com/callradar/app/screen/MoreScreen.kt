@@ -881,6 +881,8 @@ private fun MoreHome(userId: String, onLogout: () -> Unit, onOpenDailySettlement
             MoreEntry("📄", "이용약관", "서비스·개인정보·위치기반·자동기록 약관", chevron = true) {
                 com.callradar.app.TermsListActivity.start(context)
             },
+            // [2026-12-07 대표] 모임에서 PC 없이 시연하려고 — 대표 계정에만 보인다
+            if (com.callradar.app.UberReserveAlarm.isOwner(context)) MoreEntry("🔔", "예약 알람 시연", "장거리 예약 요청이 오면 이렇게 울려요 · 3초 뒤 우버가 열려요") { com.callradar.app.UberReserveAlarm.demo(context) } else null,
             MoreEntry("🚪", "로그아웃", "", danger = true) { showLogoutConfirm = true },
             // [2026-08-28] 회원 탈퇴. 개인정보처리방침 제6조가 이미 "앱 내 더보기 > 회원 탈퇴"로
             //  열람·삭제·처리정지 권리를 행사할 수 있다고 고지하고 있었는데 정작 기능이 없었다.
