@@ -180,6 +180,7 @@ class NaviIntentReceiver : AccessibilityService() {
      *  고치는 방식: 끝난 자리·시각을 기억해 두고, **같은 자리(200m)에서 90초 안에**
      *  '요금 입력하기'만으로 들어온 시작은 무시한다. 탑승·운행시작 같은 확실한 신호나
      *  기사가 이동한 뒤의 시작은 그대로 통과시킨다 — 연속배차를 막지 않기 위해서다. */
+    @Volatile private var lastStopLogKey = ""   // [2026-12-07] UBER_STOP_SEEN 중복 방지
     @Volatile private var lastUberProbeAt = 0L   // [v3.2.0] UBER_SCREEN 진단 로그 쿨다운
     @Volatile private var lastTmoneyProbeAt = 0L // [v3.2.4] TMONEY_SCREEN 진단 로그 쿨다운
     @Volatile private var lastTypeLogAt = 0L     // [v3.2.7] UBER_TYPED 로그 쿨다운(타이핑은 글자마다 온다)
@@ -1281,7 +1282,8 @@ class NaviIntentReceiver : AccessibilityService() {
             // 활성 콜 화면 판단 — v3 원본 그대로 + "손님 탑승" 추가
             val isActiveCallScreen = when (pkg) {
                 UBER -> allText.contains("탑승 완료") || allText.contains("승객 탑승") ||
-                    allText.contains("운행 시작") || allText.contains("요금 입력하기")   // [v53 #124-2] '목적지+도착' 단독조건 제거 — 우버 내비 잔여알림('목적지 도착/안내종료') 유령콜 방지
+                    allText.contains("운행 시작") || allText.contains("요금 입력하기") ||   // [v53 #124-2] '목적지+도착' 단독조건 제거 — 우버 내비 잔여알림('목적지 도착/안내종료') 유령콜 방지
+                    isUberStopTripScreen(allText)   // [2026-12-07] 경유지 콜 — 탑승 뒤 화면이 '경유지' 중심이라 위 문구가 안 떠서 경유지 확인 때까지 기록이 안 됐다
                 TMONEYGO, TMONEYGO_NAVI -> (allText.contains("출발지 길안내") || allText.contains("목적지 길안내"))
                     && !allText.contains("밀어서 운행종료")
                     && !allText.contains("공지") && !allText.contains("미션")
@@ -1570,6 +1572,22 @@ class NaviIntentReceiver : AccessibilityService() {
                     sendDebugLog("PICKUP_GONE",
                         "$lastPlatform | 트립=${if (lastTripId > 0) "#$lastTripId" else "없음"} | " +
                         "픽업 ${pickupKmMax}km — 출발지는 건드리지 않음")
+                }
+            }
+
+            /* [2026-12-07] 경유지 콜 관측 — 우버 화면에 '경유지'가 보이면 트립 유무와 함께 남긴다.
+             *  대표 실측: 경유지 콜은 손님이 타도 기록이 안 되고 '경유지 확인' 때 처음 기록됐다.
+             *  아래 isUberStopTripScreen 으로 탑승 시점에 잡게 했고, 이 로그로 실제 문구를 확인한다. */
+            if (pkg == UBER && allText.contains("경유지")) {
+                val st = "트립=${if (lastTripId > 0) "#$lastTripId" else "없음"} | 활성=$isActiveCallScreen"
+                if (st != lastStopLogKey) {
+                    lastStopLogKey = st
+                    if (isScreenProbeAccount()) {
+                        val masked = allText.replace(Regex("""[^\n]{1,24}님"""), "○○님")
+                        sendDebugLog("UBER_STOP_SEEN", st + "\n" + masked.take(300))
+                    } else {
+                        sendDebugLog("UBER_STOP_SEEN", st)
+                    }
                 }
             }
 
@@ -1933,6 +1951,23 @@ class NaviIntentReceiver : AccessibilityService() {
         if (km < 0 || km > 100 || mins < 0 || mins > 300) return null
         return mins to km
     }
+
+    /* [2026-12-07] 우버 경유지 콜의 '운행 중' 화면.
+     *  경유지가 있으면 탑승 뒤 화면이 경유지 안내(경유지 도착/경유지까지 등)로 바뀌어
+     *  기존 신호(탑승 완료·운행 시작·요금 입력하기)가 안 떴다 → 경유지 확인 때에야 트립이 생겼다.
+     *  '경유지'가 보이면 운행 중으로 보되, 콜 카드와 픽업 구간은 뺀다(거기도 '경유지 1곳'이 보인다).
+     *    · 콜 카드: '콜 수락' 버튼 / '매칭' 진행
+     *    · 픽업 가는 중: '○○님 픽업'
+     *    · 대기 홈: '온라인 상태입니다' / '운행 요청을 찾고 있습니다'
+     *    · 지난 운행 보기: 운행 리스트 / 운행 내역 / 수입 동향 / 영수증 */
+    private fun isUberStopTripScreen(allText: String): Boolean =
+        allText.contains("경유지") &&
+            !allText.contains("콜 수락") && !allText.contains("매칭") &&
+            !allText.contains("님 픽업") &&
+            !allText.contains("온라인 상태입니다") && !allText.contains("운행 요청을 찾고") &&
+            // 지난 운행 보기(운행 리스트·수입·영수증)에도 '경유지'가 찍힌다 — 그걸로 유령 트립을 만들면 안 된다
+            !allText.contains("운행 리스트") && !allText.contains("운행 내역") &&
+            !allText.contains("수입 동향") && !allText.contains("영수증")
 
     /**
      * 화면 원문을 로그로 보내도 되는 계정인가.
