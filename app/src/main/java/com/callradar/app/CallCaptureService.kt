@@ -93,6 +93,8 @@ class CallCaptureService : NotificationListenerService() {
         /* ★ [2026-12-07] 우버 예약 '확정' 알림 — "오늘 오전 6:00에 예약 운행이 있습니다 / … 미터기 요금 + 9725 KRW".
          *  수락한 예약에만 2시간 전쯤 온다. 화면에서 예약을 **보기만 해도** 등록하던 것을 이걸로 바꿨다(대표 제보).
          *  서버 저장은 아래 샘플 전송(/api/notif-capture)이 하고, 여기선 기사 알림(1시간 전)만 건다. */
+        // [2026-12-07 대표 전용] 우버 새 예약 요청 → 확인할 때까지 울리는 알람(UberReserveAlarm 머리말)
+        if (pkg == "com.ubercab.driver") { try { UberReserveAlarm.onUberNotif(this, title, "$text $big".trim()) } catch (e: Exception) {} }
         if (pkg == "com.ubercab.driver" && full.contains("예약 운행이 있습니다")) {
             try {
                 val m = Regex("(오늘|내일)\\s*(오전|오후|AM|PM)\\s*(\\d{1,2}):(\\d{2})").find(full)
