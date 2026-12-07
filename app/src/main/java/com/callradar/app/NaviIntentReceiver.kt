@@ -364,6 +364,13 @@ class NaviIntentReceiver : AccessibilityService() {
             }.start()
         } catch (e: Exception) {}
         try { com.callradar.app.DailyNudge.arm(this) } catch (e: Exception) {}   // 아침 알림(빈 금액·주간 성적)
+        /* [2026-12-08] 재부팅하면 자동퇴근 알람도 사라진다 → 근무가 끝없이 '근무 중'으로 남고, 그게 플로팅을 띄웠다.
+         *  접근성이 다시 붙을 때 다시 건다. 이미 지난 시각이면 OS 가 바로 울려 그 자리에서 퇴근 처리된다. */
+        try {
+            val wp = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+            val ws = wp.getLong("work_start", 0L)
+            if (ws > 0L) com.callradar.app.WorkAutoEnd.schedule(this, ws, wp.getInt("work_max_hours", 0), wp.getLong("work_paused_total", 0L))
+        } catch (e: Exception) {}
         Log.d(TAG, "NaviIntentReceiver v3.1x2 연결됨 (택시앱 전용) | 앱 $appVer")
         Thread {
             Thread.sleep(5000)
@@ -380,7 +387,13 @@ class NaviIntentReceiver : AccessibilityService() {
                 /* [2026-12-01] 여기는 **근무 중(working)** 일 때만 도는 자리다. 그래도 raw startService 는
                  *  쓰지 않는다 — 그러면 '플로팅 사용' 설정을 꺼둔 기사에게도 배지가 뜬다.
                  *  11/29 에 showIfWanted 를 만들어 놓고 이 호출만 옛날 것으로 남아 있었다. */
-                try { com.callradar.app.FloatingTripService.showIfWanted(this, "접근성 재연결·근무중") } catch (e: Exception) {}
+                /* ★ [2026-12-08 대표] "재부팅하고 플로팅이 자동 실행되는 것도 고쳐."
+                 *  근무를 안 끈 채 재부팅하면 OS 가 접근성을 다시 붙이는 순간 '근무 중'이라 여기서 띄웠다.
+                 *  기사는 아무것도 안 했는데 화면에 버튼이 뜬다 → 부팅 직후 10분은 띄우지 않는다.
+                 *  위치·근무 상태는 그대로 두고, 앱을 열거나 콜이 잡히면 그때 뜬다(MainActivity·운행 시작 경로). */
+                if (android.os.SystemClock.elapsedRealtime() > 10 * 60_000L) {
+                    try { com.callradar.app.FloatingTripService.showIfWanted(this, "접근성 재연결·근무중") } catch (e: Exception) {}
+                } else sendDebugLog("FLOAT_SKIP_BOOT", "부팅 ${android.os.SystemClock.elapsedRealtime() / 1000}초 후 재연결 — 플로팅 안 띄움")
                 // [v50 배지 자가복구] OS가 접근성을 죽였다 살린 경우, 진행 중이던 운행 화면을 즉시 재스캔해
                 //   트립을 이어받아 배지를 다시 켠다(놓쳐서 카드알림으로만 잡히던 것 방지). 활성 콜 화면일 때만 동작.
                 Handler(Looper.getMainLooper()).postDelayed({
@@ -440,7 +453,7 @@ class NaviIntentReceiver : AccessibilityService() {
              *    ② 운행 시작        → 트립 생성 지점(아래 showIfWanted)
              *  근무 중이면 이 자리에서도 띄운다 — 퇴근 전에 접근성이 죽었다 살아난 경우다. */
             val working = getSharedPreferences("callradar_prefs", MODE_PRIVATE).getLong("work_start", 0L) > 0L
-            if (working) { try { com.callradar.app.FloatingTripService.showIfWanted(this, "택시앱 첫 이벤트·근무중") } catch (e: Exception) {} }
+            if (working && android.os.SystemClock.elapsedRealtime() > 10 * 60_000L) { try { com.callradar.app.FloatingTripService.showIfWanted(this, "택시앱 첫 이벤트·근무중") } catch (e: Exception) {} }   // [2026-12-08] 부팅 직후엔 안 띄운다
         } catch (e: Exception) {} }
         val now = System.currentTimeMillis()
 
