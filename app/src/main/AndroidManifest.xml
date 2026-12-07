@@ -28,6 +28,9 @@
     <!-- 부팅 시 자동 시작 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- [2026-12-07] 우버 예약 요청 때 우버를 대신 연다(UberReserveAlarm). 안드로이드 11+ 패키지 가시성 -->
+    <queries><package android:name="com.ubercab.driver" /></queries>
+
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
