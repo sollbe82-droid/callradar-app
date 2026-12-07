@@ -1478,7 +1478,7 @@ class NaviIntentReceiver : AccessibilityService() {
                                 /* [2026-12-06 대표] 앱을 안 열어도 알림창에서 보이게 — 등록 즉시 1번, 1시간 전 1번 */
                                 val rkm = Regex("""([0-9.]+)\s*km""").find(distTxt)?.groupValues?.get(1)?.toDoubleOrNull()
                                 val rmin = Regex("""(\d+)\s*분""").find(distTxt)?.groupValues?.get(1)?.toIntOrNull()
-                                try { com.callradar.app.ReserveAlert.onCaptured(this, date, hm, gross, rkm, rmin) } catch (e: Exception) {}
+                                try { com.callradar.app.ReserveAlert.remember(this, date, hm, rkm, rmin) } catch (e: Exception) {}   // [2026-12-07] 보기만 한 예약은 알리지 않는다 — 확정 알림(CallCaptureService)이 알린다
                             } catch (e: Exception) {}
                         }
                         if (key != lastReserveKey) {

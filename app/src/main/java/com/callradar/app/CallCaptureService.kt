@@ -90,6 +90,26 @@ class CallCaptureService : NotificationListenerService() {
             full.contains("결제") || full.contains("요금") || full.contains("완료") ||
             (pkg == EZL && full.contains("승인금액"))
         )
+        /* ★ [2026-12-07] 우버 예약 '확정' 알림 — "오늘 오전 6:00에 예약 운행이 있습니다 / … 미터기 요금 + 9725 KRW".
+         *  수락한 예약에만 2시간 전쯤 온다. 화면에서 예약을 **보기만 해도** 등록하던 것을 이걸로 바꿨다(대표 제보).
+         *  서버 저장은 아래 샘플 전송(/api/notif-capture)이 하고, 여기선 기사 알림(1시간 전)만 건다. */
+        if (pkg == "com.ubercab.driver" && full.contains("예약 운행이 있습니다")) {
+            try {
+                val m = Regex("(오늘|내일)\\s*(오전|오후|AM|PM)\\s*(\\d{1,2}):(\\d{2})").find(full)
+                val am = Regex("미터기\\s*요금\\s*\\+\\s*([0-9,]{3,9})\\s*KRW", RegexOption.IGNORE_CASE).find(full)
+                if (m != null && am != null) {
+                    var hh = m.groupValues[3].toInt(); val pm = m.groupValues[2] == "오후" || m.groupValues[2] == "PM"
+                    if (pm && hh < 12) hh += 12; if (!pm && hh == 12) hh = 0
+                    val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Seoul"))
+                    if (m.groupValues[1] == "내일") cal.add(java.util.Calendar.DAY_OF_MONTH, 1)
+                    val date = String.format("%04d-%02d-%02d", cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH))
+                    val hm = String.format("%02d:%s", hh, m.groupValues[4])
+                    val net = am.groupValues[1].replace(",", "").toIntOrNull() ?: 0
+                    val gross = Math.round(net / 0.9725 / 100.0).toInt() * 100
+                    if (gross in 500..200000) ReserveAlert.onConfirmed(this, date, hm, gross)
+                }
+            } catch (e: Exception) {}
+        }
         if (!isTaxiPay && !isPlatformPay) return
 
         val now = System.currentTimeMillis()

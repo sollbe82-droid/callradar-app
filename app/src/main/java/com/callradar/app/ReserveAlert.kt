@@ -47,6 +47,35 @@ object ReserveAlert {
         SimpleDateFormat("M/d(E) HH:mm", Locale.KOREA).apply { timeZone = TimeZone.getTimeZone("Asia/Seoul") }.format(java.util.Date(ms))
     } catch (e: Exception) { "$date $hhmm" }
 
+    /* ★ [2026-12-07 대표 제보] "예약 확인만 했는데 예약 등록이 된다."
+     *  예약 목록·상세를 **보기만 해도** 화면에 날짜·거리·추가요금이 다 뜬다. 그걸 '등록'으로 알렸다.
+     *  수락한 예약에는 우버가 2시간 전 "예약 운행이 있습니다" 알림을 보낸다 — 그게 확정 신호다.
+     *  그래서 화면에서 본 건 remember() 로 거리·시간만 적어두고, 확정 알림(onConfirmed)에서 알린다. */
+    private const val SEEN = "reserve_seen"
+    fun remember(ctx: Context, date: String, hhmm: String, km: Double?, min: Int?) {
+        try {
+            val p = ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+            val o = try { JSONObject(p.getString(SEEN, "{}")) } catch (e: Exception) { JSONObject() }
+            val now = System.currentTimeMillis()
+            o.keys().asSequence().toList().forEach { k ->
+                val ms = kstMillis(k.substringBefore(' '), k.substringAfter(' '))
+                if (ms in 1 until now - 6 * 3600_000L) o.remove(k)
+            }
+            o.put("$date $hhmm", JSONObject().apply { if (km != null) put("km", km); if (min != null) put("min", min) })
+            p.edit().putString(SEEN, o.toString()).apply()
+        } catch (e: Exception) {}
+    }
+    fun onConfirmed(ctx: Context, date: String, hhmm: String, amount: Int) {
+        var km: Double? = null; var min: Int? = null
+        try {
+            val p = ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+            JSONObject(p.getString(SEEN, "{}")).optJSONObject("$date $hhmm")?.let {
+                if (it.has("km")) km = it.optDouble("km"); if (it.has("min")) min = it.optInt("min")
+            }
+        } catch (e: Exception) {}
+        onCaptured(ctx, date, hhmm, amount, km, min)
+    }
+
     /** 예약 화면을 읽은 순간. 같은 예약을 여러 번 읽어도 알림은 한 번. */
     fun onCaptured(ctx: Context, date: String, hhmm: String, amount: Int, km: Double?, min: Int?) {
         val at = kstMillis(date, hhmm)
@@ -57,10 +86,10 @@ object ReserveAlert {
             val o = arr.getJSONObject(i)
             if (o.optString("d") == date && o.optString("t") == hhmm) return      // 이미 알렸다
         }
-        val o = JSONObject().apply { put("d", date); put("t", hhmm); put("amt", amount); if (km != null) put("km", km); if (min != null) put("min", min) }
+        val o = JSONObject().apply { put("d", date); put("t", hhmm); put("amt", amount); put("c", 1); if (km != null) put("km", km); if (min != null) put("min", min) }
         arr.put(o)
         p.edit().putString(KEY, prune(arr).toString()).apply()
-        notifyNow(ctx, 4100 + (at / 60000 % 1000).toInt(), "📅 예약 등록 · ${label(date, hhmm)}",
+        notifyNow(ctx, 4100 + (at / 60000 % 1000).toInt(), "📅 예약 확정 · ${label(date, hhmm)}",
             "${distText(km, min)}추가요금 +${String.format("%,d", amount)}원 · 1시간 전에 다시 알려드려요")
         arm(ctx, o)
     }
@@ -71,7 +100,8 @@ object ReserveAlert {
             val p = ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
             val arr = prune(try { JSONArray(p.getString(KEY, "[]")) } catch (e: Exception) { JSONArray() })
             p.edit().putString(KEY, arr.toString()).apply()
-            for (i in 0 until arr.length()) arm(ctx, arr.getJSONObject(i))
+            // [2026-12-07] 확정 표시("c")가 없는 건 예전 빌드가 '보기만 한 예약'으로 건 것 — 다시 걸지 않는다
+            for (i in 0 until arr.length()) arr.getJSONObject(i).let { if (it.optInt("c") == 1) arm(ctx, it) else cancel(ctx, it) }
         } catch (e: Exception) {}
     }
 
@@ -86,6 +116,16 @@ object ReserveAlert {
 
     private fun distText(km: Double?, min: Int?): String =
         if (km != null && min != null) "${km}km · 약 ${min}분 · " else if (km != null) "${km}km · " else ""
+
+    private fun cancel(ctx: Context, o: JSONObject) {
+        try {
+            val at = kstMillis(o.optString("d"), o.optString("t")) - LEAD_MS
+            val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val pi = PendingIntent.getBroadcast(ctx, (at / 60000 % 100000).toInt(), Intent(ctx, ReserveAlertReceiver::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE)
+            if (pi != null) am.cancel(pi)
+        } catch (e: Exception) {}
+    }
 
     private fun arm(ctx: Context, o: JSONObject) {
         try {
@@ -105,6 +145,7 @@ object ReserveAlert {
     /** 1시간 전 알림. 그 시각 공항 입국 예정 인원(승객예고)을 붙여본다 — 못 받으면 빼고 보낸다. */
     fun fireLead(ctx: Context, json: String) {
         val o = try { JSONObject(json) } catch (e: Exception) { return }
+        if (o.optInt("c") != 1 && !o.optBoolean("test")) return   // [2026-12-07] 예전 빌드가 '보기만 한 예약'에 건 알람은 울리지 않는다
         val d = o.optString("d"); val t = o.optString("t")
         val km = if (o.has("km")) o.optDouble("km") else null
         val min = if (o.has("min")) o.optInt("min") else null
@@ -154,8 +195,8 @@ object ReserveAlert {
 
     /** 검사용 — 지금 바로 두 알림을 띄워 본다(TestPopupReceiver). */
     fun test(ctx: Context) {
-        val o = JSONObject().apply { put("d", "2026-12-07"); put("t", "06:00"); put("amt", 10000); put("km", 63.0); put("min", 53) }
-        notifyNow(ctx, 4999, "📅 예약 등록 · ${label("2026-12-07", "06:00")}", "${distText(63.0, 53)}추가요금 +10,000원 · 1시간 전에 다시 알려드려요")
+        val o = JSONObject().apply { put("d", "2026-12-07"); put("t", "06:00"); put("amt", 10000); put("km", 63.0); put("min", 53); put("test", true) }
+        notifyNow(ctx, 4999, "📅 예약 확정 · ${label("2026-12-07", "06:00")}", "${distText(63.0, 53)}추가요금 +10,000원 · 1시간 전에 다시 알려드려요")
         Thread { fireLead(ctx, o.toString()) }.start()
     }
 }
