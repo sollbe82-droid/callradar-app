@@ -31,6 +31,10 @@ object UberReserveAlarm {
     private const val LONG_KM = 30.0
     private const val CH_QUIET = "callradar_uber_reserve_quiet"
     @Volatile private var lastKey = ""
+    /* 지금 맨 앞 앱(접근성이 창 전환 때 채운다). 우버를 이미 쓰고 있으면 화면을 바꾸지 않는다. */
+    @Volatile var fgPkg = ""
+    @Volatile var fgAt = 0L
+    @Volatile private var lastUberPi: PendingIntent? = null
     @Volatile private var lastAt = 0L
 
     fun isOwner(ctx: Context): Boolean =
@@ -54,7 +58,16 @@ object UberReserveAlarm {
         val body = listOf(title, text).filter { it.isNotBlank() }.joinToString(" · ")
         when {
             airport || (km != null && km >= LONG_KM) ->
-                ring(ctx, if (airport) "✈️ 공항 예약 요청 — 지금 우버 열기" else "🛣️ 장거리 예약 요청 ${km?.toInt() ?: ""}km — 지금 우버 열기", body, true).also { openUber(ctx, uberIntent) }
+{
+                /* [2026-12-07 대표] "우버 사용 중에 우버가 열릴 일은 아니고, 그땐 어떻게 하지?"
+                 *  우버가 이미 앞에 있으면(운행 중 길안내 등) 화면을 빼앗지 않는다 — 알람만 울린다.
+                 *  알람 알림을 누르면 그 예약 화면으로 간다(우버 알림의 PendingIntent 를 그대로 단다). */
+                lastUberPi = uberIntent
+                val uberOnTop = fgPkg == UBER_PKG
+                ring(ctx, (if (airport) "✈️ 공항 예약 요청" else "🛣️ 장거리 예약 요청 ${km?.toInt() ?: ""}km") +
+                    (if (uberOnTop) " — 눌러서 예약 보기" else " — 지금 우버 열기"), body, true)
+                if (!uberOnTop) openUber(ctx, uberIntent)
+            }
             km == null -> ring(ctx, "📅 우버 예약 요청(거리 모름)", body, false)
             else -> {}
         }
@@ -87,7 +100,7 @@ object UberReserveAlarm {
             }
             val open = ctx.packageManager.getLaunchIntentForPackage(UBER_PKG)
                 ?: ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
-            val pi = PendingIntent.getActivity(ctx, NID, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val pi = lastUberPi ?: PendingIntent.getActivity(ctx, NID, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val n = Notification.Builder(ctx, CH)
                 .setContentTitle(title).setContentText(body)
                 .setStyle(Notification.BigTextStyle().bigText(body))

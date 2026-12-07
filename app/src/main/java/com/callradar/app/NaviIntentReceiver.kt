@@ -422,6 +422,7 @@ class NaviIntentReceiver : AccessibilityService() {
         touchAlive()   // ★ 게이트보다 **먼저**. 게이트에 막혀도 '서비스는 살아 있었다'는 사실은 남아야 한다.
         if (!isAdmin() || !autoOn()) return   // [게이트] 관리자 아니거나 자동기록 OFF면: 자동 파싱·트립생성 전부 스킵
         val pkg = event.packageName?.toString() ?: return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != "com.android.systemui") { UberReserveAlarm.fgPkg = pkg; UberReserveAlarm.fgAt = System.currentTimeMillis() }
         if (pkg !in TAXI_APPS) return
         // [관리자 게이트] 접근성 켠 뒤에 관리자 해금한 경우 + [#103] 재부팅 대기 상태에서 첫 택시앱 이벤트 → 여기서 1회 지연 시작.
         if (!locStarted) { try {
