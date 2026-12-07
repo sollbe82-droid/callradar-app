@@ -121,7 +121,15 @@ private fun MeterReceiptScreen(userId: String, onClose: () -> Unit) {
      *  버튼은 늘리지 않는다. 지금처럼 찍으면 QR 이 있는지 먼저 보고,
      *  있으면 주소로, 없으면 사진으로 간다(종이 전표는 QR 이 없다).
      *  zxing 은 이미 들어 있다(명함 QR 만들기에 쓰고 있었다). */
-    fun findReceiptUrl(bmp: android.graphics.Bitmap): String? = try {
+    /* ★ [2026-12-08] 플레이 154 유일한 강제종료: 여기서 OutOfMemoryError(1명 3회).
+     *  긴 전자영수증은 세로 수만 px 이라 w*h 정수배열이 수십~수백 MB 가 된다. 게다가 OOM 은 Exception 이 아니라
+     *  아래 catch 에 안 걸려 앱이 통째로 죽었다. → 600만 화소를 넘으면 줄여서 읽고, Throwable 로 받는다.
+     *  QR 은 크게 찍혀 있어 줄여도 읽힌다. 못 읽어도 null 이면 사진 판독으로 넘어간다(기능은 그대로). */
+    fun findReceiptUrl(bmp0: android.graphics.Bitmap): String? = try {
+        val bmp = if (bmp0.width.toLong() * bmp0.height > 6_000_000L) {
+            val s = Math.sqrt(6_000_000.0 / (bmp0.width.toLong() * bmp0.height))
+            android.graphics.Bitmap.createScaledBitmap(bmp0, (bmp0.width * s).toInt().coerceAtLeast(1), (bmp0.height * s).toInt().coerceAtLeast(1), true)
+        } else bmp0
         val w = bmp.width; val h = bmp.height
         val px = IntArray(w * h)
         bmp.getPixels(px, 0, w, 0, 0, w, h)
@@ -133,7 +141,7 @@ private fun MeterReceiptScreen(userId: String, onClose: () -> Unit) {
         )
         val txt = com.google.zxing.MultiFormatReader().decode(bin, hints).text?.trim()
         if (txt != null && txt.startsWith("https://") && txt.length in 20..500) txt else null
-    } catch (e: Exception) { null }
+    } catch (e: Throwable) { null }
 
     /** 비트맵 하나 → 1600px/JPEG82 → base64. */
     fun encodeB64(bmp: android.graphics.Bitmap): String? = try {
@@ -146,7 +154,7 @@ private fun MeterReceiptScreen(userId: String, onClose: () -> Unit) {
         val bos = java.io.ByteArrayOutputStream()
         send.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, bos)
         android.util.Base64.encodeToString(bos.toByteArray(), android.util.Base64.NO_WRAP)
-    } catch (e: Exception) { null }
+    } catch (e: Throwable) { null }
 
     /* ★★ [2026-11-29] **긴 전표는 세로로 잘라 여러 장으로 보낸다.**
      *
@@ -199,7 +207,7 @@ private fun MeterReceiptScreen(userId: String, onClose: () -> Unit) {
             ?.bufferedReader()?.readText() ?: ""
         conn.disconnect()
         if (txt.isBlank()) null else JSONObject(txt)
-    } catch (e: Exception) { null }
+    } catch (e: Throwable) { null }
 
     fun parse(o: JSONObject): Parsed {
         val probs = mutableListOf<String>()
@@ -251,7 +259,7 @@ private fun MeterReceiptScreen(userId: String, onClose: () -> Unit) {
         busy = true; parsed = null; done = null; status = "전표를 읽는 중… (긴 전표는 1분쯤 걸려요)"
         scope.launch {
             val out = withContext(Dispatchers.IO) {
-                val bmp0 = try { ctx.contentResolver.openInputStream(uri).use { android.graphics.BitmapFactory.decodeStream(it) } } catch (e: Exception) { null }
+                val bmp0 = try { ctx.contentResolver.openInputStream(uri).use { android.graphics.BitmapFactory.decodeStream(it) } } catch (e: Throwable) { null }
                 val qr = bmp0?.let { findReceiptUrl(it) }
                 val parts = toB64List(uri)
                 if (parts.isEmpty() && qr == null) return@withContext null
