@@ -22,6 +22,14 @@ class TestPopupReceiver : BroadcastReceiver() {
         /* [2026-12-05] 현금 확인 카드 검사용 — 5분·서버 조회를 건너뛰고 바로 띄운다.
          *  adb shell am broadcast -a com.callradar.app.TEST_CASHASK -n com.callradar.app/.TestPopupReceiver --ei trip 0 */
         if (intent?.action == "com.callradar.app.TEST_RESERVE") { ReserveAlert.test(ctx.applicationContext); return }
+        if (intent?.action == "com.callradar.app.OWNER_AUTO_ACCEPT") {      // [대표 개인 빌드] adb 로 자동 수락 켜기/끄기
+            if (BuildConfig.OWNER_AUTO_ACCEPT && UberReserveAlarm.isOwner(ctx)) {
+                val on = intent.getBooleanExtra("on", true)
+                ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).edit().putBoolean("owner_auto_accept", on).apply()
+                android.util.Log.i("CR_OWNER", "auto_accept=$on")
+            }
+            return
+        }
         if (intent?.action == "com.callradar.app.TEST_UBER_OFFER") { UberReserveAlarm.test(ctx.applicationContext); return }
         if (intent?.action == "com.callradar.app.TEST_NUDGE") { val a = ctx.applicationContext; Thread { DailyNudge.fire(a, true) }.start(); return }
         if (intent?.action == "com.callradar.app.TEST_CASHASK") {
