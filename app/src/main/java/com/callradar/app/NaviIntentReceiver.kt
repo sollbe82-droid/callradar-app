@@ -743,7 +743,8 @@ class NaviIntentReceiver : AccessibilityService() {
     @Volatile private var autoAcceptAt = 0L
     @Volatile private var autoAcceptWatchUntil = 0L
     @Volatile private var autoAcceptLastAfter = ""
-    private val AUTO_AIRPORT = Regex("인천국제공항|인천공항|제1여객터미널|제2여객터미널|영종|운서동|중산동|공항로|Incheon", RegexOption.IGNORE_CASE)
+    private val INCHEON_ORIGIN = Regex("인천|영종|운서동|중산동|송도|청라|부평|계양|연수구|남동구|미추홀|검단|인스파이어")
+    private val AUTO_AIRPORT = Regex("인천국제공항|인천공항|제1여객터미널|제2여객터미널|영종|운서동|중산동|공항로|인스파이어|Incheon", RegexOption.IGNORE_CASE)
     private fun nodeText(n: android.view.accessibility.AccessibilityNodeInfo?, sb: StringBuilder, depth: Int = 0) {
         if (n == null || depth > 12) return
         n.text?.toString()?.let { if (it.isNotBlank()) sb.append(it).append(" | ") }
@@ -800,6 +801,8 @@ class NaviIntentReceiver : AccessibilityService() {
                 if (cardText.split("→").size != 2) continue          // 카드 한 장 단위가 아니면 건너뛴다
                 val dest = cardText.substringAfter("→")
                 if (dest.contains("김포") || !AUTO_AIRPORT.containsMatchIn(dest)) continue
+                // [2026-12-09 대표] 서울·경기 출발만. 인천(운서동·송도 등)에서 공항 가는 콜은 "너무 싸서" 뺀다.
+                if (INCHEON_ORIGIN.containsMatchIn(cardText.substringBefore("→"))) continue
                 out += btn to cardText
             }
         }
