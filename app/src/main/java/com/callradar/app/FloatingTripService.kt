@@ -62,6 +62,7 @@ class FloatingTripService : Service() {
 
     // [안전장치] 완료 후 3초 취소 대기 상태
     private var pendingConfirm = false
+    private var justEndedArmAt = 0L   // [2026-12-09] 자동 마감 직후 탭 확인 무장 시각
     private var pendingDestLat = 0.0
     private var pendingDestLng = 0.0
     private var pendingDestAddr = ""
@@ -694,6 +695,19 @@ class FloatingTripService : Service() {
                 armAutoFinalize()   // [완료콜누락 방어] 탭=완료로 기록(주 동작). 삭제는 길게누름(취소?)로.
                 return
             }
+            /* ★ [2026-12-09 유저 1412] "운행 마쳤는데 플로팅이 빨강 운행중이고, 바로 새 운행이 기록된다."
+             *  자동기록이 운행을 막 마감한 직후, 기사가 끝내려고 누른 탭이 '새 수동 운행 시작'이 돼 버렸다.
+             *  (서버: 22:45:09 TRIP_END 뒤 새 TRIP_START 없음 · 배지는 '🔴자동'이 아니라 수동 '운행중')
+             *  → 자동 마감 30초 안의 탭은 바로 시작하지 않고 한 번 더 눌러야 시작한다. */
+            val endAgo = System.currentTimeMillis() - com.callradar.app.NaviIntentReceiver.lastAutoEndAt
+            if (endAgo in 0..30_000L && System.currentTimeMillis() - justEndedArmAt > 5_000L) {
+                justEndedArmAt = System.currentTimeMillis()
+                updateButtonSmall("✅완료\n새운행?", "#10B981")
+                toast("방금 운행이 자동으로 끝났어요 · 새 운행이면 5초 안에 한 번 더 누르세요")
+                confirmHandler.postDelayed({ try { if (!isRiding) updateAutoBadge() } catch (e: Exception) {} }, 5_000L)
+                return
+            }
+            justEndedArmAt = 0L
             // [v44 Fix B] 이전 트립의 카드금액(pending_fare)이 이 운행에 새는 것 방지 → 탑승 순간 초기화.
             p0.edit().remove("pending_fare").remove("pending_fare_ts").remove("pending_fare_raw").apply()
             // ★탑승: 버튼 즉시 "완료"로 전환 (GPS 안 기다림 = 백그라운드서도 즉각 반응)

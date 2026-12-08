@@ -73,6 +73,8 @@ class NaviIntentReceiver : AccessibilityService() {
         //  - activeTripId <= 0 : 플랫폼 콜 없음 → 결제 알림은 길빵/예약
         // 대기시간 길이와 무관. ended_at/시간창에 의존하지 않음.
         @Volatile var activeTripId: Int = -1
+        /* [2026-12-09 유저 1412] 자동 운행이 끝난 시각. 플로팅이 "끝내려던 탭"을 새 수동 운행으로 오인하지 않게 본다. */
+        @Volatile var lastAutoEndAt: Long = 0L
         @Volatile var activeTripStartedAt: Long = 0L
         // [궤적 실차/공차] 자동기록 트립에서 손님 탑승 상태. WorkSessionService가 읽어 GPS점을 실차(true)/공차로 태깅.
         //   activeTripId>0 && autoBoarded=true 인 구간만 실차. (드라이브 투 픽업·트립간 이동은 공차)
@@ -2775,6 +2777,7 @@ class NaviIntentReceiver : AccessibilityService() {
         lastEndLat = LocationTrackingService.currentLat
         lastEndLng = LocationTrackingService.currentLng
         lastTripId = -1; activeTripId = -1  // [v3.1x] 정상 종료
+        lastAutoEndAt = System.currentTimeMillis()
         lastDetectedFare = 0
         stopDestUpdateTimer()
         val lat = LocationTrackingService.currentLat
