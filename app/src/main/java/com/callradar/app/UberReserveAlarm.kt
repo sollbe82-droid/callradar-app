@@ -74,12 +74,16 @@ object UberReserveAlarm {
         val body = listOf(title, text).filter { it.isNotBlank() }.joinToString(" · ")
         lastUberPi = uberIntent
         val uberOnTop = fgPkg == UBER_PKG && now - fgAt < 10 * 60_000L
-        val autoOn = BuildConfig.OWNER_AUTO_ACCEPT &&
+        /* [2026-12-08 대표] "10분 지나면 폰 화면이 잠겨버린다." 보안 잠금이 걸려 있으면 우버 화면이 잠금 위로
+         *  못 떠서 자동 수락이 불가능하다. 그땐 조용히 넘기지 말고 크게 울려 잠금만 풀게 한다. */
+        val locked = try { (ctx.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked } catch (e: Exception) { false }
+        val autoOn = BuildConfig.OWNER_AUTO_ACCEPT && !locked &&
             ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getBoolean("owner_auto_accept", false)
+        val lockNote = if (locked && BuildConfig.OWNER_AUTO_ACCEPT) " — 잠금 풀면 자동 수락" else null
         when {
             airport -> {
                 airportCheckUntil = now + 120_000L
-                ring(ctx, "✈️ 인천공항 예약 요청" + (if (autoOn) " — 자동 수락 시도" else if (uberOnTop) " — 눌러서 예약 보기" else " — 지금 우버 열기"), body, !autoOn)
+                ring(ctx, "✈️ 인천공항 예약 요청" + (lockNote ?: if (autoOn) " — 자동 수락 시도" else if (uberOnTop) " — 눌러서 예약 보기" else " — 지금 우버 열기"), body, !autoOn)
                 if (autoOn) wake(ctx)
                 if (!uberOnTop || autoOn) openUber(ctx, uberIntent)
             }
@@ -88,6 +92,7 @@ object UberReserveAlarm {
                 val screenOn = try { (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive } catch (e: Exception) { true }
                 when {
                     uberOnTop -> {}                                   // 이미 우버 화면 — 접근성이 바로 읽는다
+                    locked -> { airportCheckUntil = now + 10 * 60_000L; ring(ctx, "🛣️ 장거리 예약 ${km.toInt()}km — 잠금 풀면 공항행인지 확인", body, true); wake(ctx); openUber(ctx, uberIntent) }   // 잠김 — 크게 울려 깨운다
                     !screenOn || autoOn -> { wake(ctx); openUber(ctx, uberIntent) }   // 쉬는 중 — 소리 없이 열어서 확인
                     else -> ring(ctx, "🛣️ 장거리 예약 ${km.toInt()}km — 공항행인지 확인", body, false)  // 다른 앱 사용 중 — 화면 안 빼앗음
                 }
