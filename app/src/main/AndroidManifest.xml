@@ -251,6 +251,7 @@
         <receiver android:name=".AccKeepAliveReceiver" android:exported="false" />
         <receiver android:name=".ReserveAlertReceiver" android:exported="false" />
         <receiver android:name=".DailyNudgeReceiver" android:exported="false" />
+        <activity android:name=".ComplaintActivity" android:exported="false" />
 </application>
 
 </manifest>
