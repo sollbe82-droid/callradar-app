@@ -627,6 +627,7 @@ class NaviIntentReceiver : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
             val clickedText = event.contentDescription?.toString()
                 ?: event.text?.firstOrNull()?.toString() ?: ""
+            if (pkg == UBER && clickedText.trim().startsWith("콜 수락")) try { trOnTap() } catch (e: Exception) {}   // [대표 전용] 운행리스트 반응시간
             Log.d(TAG, "클릭 감지: $clickedText")
             // [v3.1t] 우버 완료 버튼 클릭 → 즉시 금액 읽기
             // 구버전: "일반 콜 운행완료" / 신버전: "일반 콜 완료"(수금화면) 둘 다 감지
@@ -816,6 +817,55 @@ class NaviIntentReceiver : AccessibilityService() {
         com.callradar.app.UberReserveAlarm.airportCardSeen(this, c.second)
     }
 
+    /* ★ [2026-12-09 대표] "녹화 안 해도 콜을 수락한 시간을 체크할 수 있나?"
+     *  우버 운행리스트(Trip Radar) 콜카드: 뜬 시각 → '콜 수락' 탭 시각 → '매칭 진행 중' → 결과를 ms 로 남긴다.
+     *  결과 문구는 우버 리소스로 확인: driver_offers_job_board_snackbar_invalidation = "모든 요청이 수락되었습니다".
+     *  확정됐을 때의 화면 문구는 아직 모른다 → 매칭이 끝난 뒤 3초 동안 안 지면 다음 화면 글자를 TR_RESULT 로 남겨 배운다.
+     *  ▸ 대표 폰(user 1)만. 카드엔 손님 출발·도착지가 있어 다른 기사 것은 모으지 않는다(위 호출료 절과 같은 원칙). */
+    @Volatile private var trCardAt = 0L
+    @Volatile private var trCardKey = ""
+    @Volatile private var trCardText = ""
+    @Volatile private var trTapAt = 0L
+    @Volatile private var trMatchAt = 0L
+    @Volatile private var trEndSeenAt = 0L
+    @Volatile private var trDone = true
+    private fun trFlat(t: String) = t.replace("\n", " / ").take(220)
+    private fun trTimes(now: Long) = "반응 ${trTapAt - trCardAt}ms · 매칭표시 ${if (trMatchAt > 0) "${trMatchAt - trTapAt}ms" else "-"} · 결과 ${now - trTapAt}ms"
+    private fun trOnScreen(t: String) {
+        if (!com.callradar.app.UberReserveAlarm.isOwner(this)) return
+        val now = System.currentTimeMillis()
+        if (t.contains("콜 수락") && t.contains("운행") && !t.contains("매칭 진행")) {
+            val k = t.take(140)
+            if (k != trCardKey) {
+                trCardKey = k; trCardAt = now; trCardText = t; trTapAt = 0L; trMatchAt = 0L; trEndSeenAt = 0L; trDone = false
+                sendDebugLog("TR_CARD", "${trFlat(t)} | gps ${"%.5f".format(LocationTrackingService.currentLat)},${"%.5f".format(LocationTrackingService.currentLng)}")
+            }
+        }
+        // 탭 이벤트를 못 받았어도 '매칭 진행 중'이 보이면 그 순간을 탭으로 본다(반응시간은 몇백 ms 늦게 잡힌다 — 표시해 둔다).
+        if (!trDone && trTapAt == 0L && trCardAt > 0L && t.contains("매칭 진행")) {
+            trTapAt = now; trMatchAt = now; sendDebugLog("TR_TAP", "반응≤${now - trCardAt}ms (탭 이벤트 없음, 매칭화면 기준)")
+        }
+        if (trDone || trTapAt == 0L) return
+        if (trMatchAt == 0L && t.contains("매칭")) trMatchAt = now
+        if (t.contains("모든 요청이 수락되었습니다")) {
+            trDone = true; sendDebugLog("TR_LOST", "${trTimes(now)} | ${trFlat(trCardText).take(160)}"); return
+        }
+        if (now - trTapAt > 60_000L) { trDone = true; return }
+        if (!t.contains("매칭") && !t.contains("콜 수락")) {
+            if (trEndSeenAt == 0L) trEndSeenAt = now
+            else if (now - trEndSeenAt > 3_000L) {
+                trDone = true; sendDebugLog("TR_RESULT", "${trTimes(now)} | 다음화면 ${trFlat(t).take(180)} | 카드 ${trFlat(trCardText).take(120)}")
+            }
+        }
+    }
+    private fun trOnTap() {
+        if (!com.callradar.app.UberReserveAlarm.isOwner(this)) return
+        val now = System.currentTimeMillis()
+        if (trCardAt == 0L || now - trCardAt > 60_000L || trTapAt > 0L) return
+        trTapAt = now
+        sendDebugLog("TR_TAP", "반응 ${now - trCardAt}ms | gps ${"%.5f".format(LocationTrackingService.currentLat)},${"%.5f".format(LocationTrackingService.currentLng)}")
+    }
+
     private fun collectRoots(pkg: String?): List<android.view.accessibility.AccessibilityNodeInfo> {
         val out = ArrayList<android.view.accessibility.AccessibilityNodeInfo>(3)
         fun ok(r: android.view.accessibility.AccessibilityNodeInfo?): Boolean =
@@ -855,6 +905,7 @@ class NaviIntentReceiver : AccessibilityService() {
             // 창이 둘 이상 잡힌 순간이 바로 예전에 놓치던 순간이다. 얼마나 자주인지 보려고 남긴다.
             if (roots.size > 1) sendDebugLog("MULTI_WINDOW", "$pkg | 창 ${roots.size}개 | 줄 ${lines.size}")
             val allText = lines.joinToString("\n")
+            if (pkg == UBER) try { trOnScreen(allText) } catch (e: Exception) {}   // [대표 전용] 운행리스트 결과
             com.callradar.app.HomewardAlert.noteScreen(allText)   // [2026-12-03] 귀로 팝업이 결제 화면을 덮지 않게
             Log.d(TAG, "택시앱($lastPlatform) 화면:\n${allText.take(500)}")
 
