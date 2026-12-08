@@ -36,6 +36,17 @@ object UberReserveAlarm {
     @Volatile var fgAt = 0L
     @Volatile private var lastUberPi: PendingIntent? = null
     @Volatile private var lastAt = 0L
+    /* 장거리 예약 알림 직후 이 시각까지 접근성이 우버 예약 카드의 도착지를 본다. */
+    @Volatile var airportCheckUntil = 0L
+    @Volatile private var lastCardKey = ""
+
+    /** 접근성이 우버 예약 목록에서 인천공항행 카드를 찾았을 때. 같은 카드는 한 번만 울린다. */
+    fun airportCardSeen(ctx: Context, cardText: String) {
+        val k = cardText.take(80)
+        if (k == lastCardKey) return
+        lastCardKey = k; airportCheckUntil = 0L
+        ring(ctx, "✈️ 인천공항 예약 — 지금 수락하세요", cardText.replace(" | ", " · ").take(200), true)
+    }
 
     fun isOwner(ctx: Context): Boolean =
         ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getString("user_id", "") == "1"
@@ -50,25 +61,37 @@ object UberReserveAlarm {
         val now = System.currentTimeMillis()
         if (key == lastKey && now - lastAt < 60_000L) return true      // 같은 알림 재게시는 한 번만
         lastKey = key; lastAt = now
-        val airport = Regex("공항|Airport|인천|ICN|김포|GMP", RegexOption.IGNORE_CASE).containsMatchIn(full)
-        /* [2026-12-07 대표] "장거리만 하면 된다. 일반 단거리 예약은 신경 안 써도 된다."
-         *  30km 이상이거나 공항행이면 알람. 거리를 알 수 없으면 조용한 알림만 남긴다(놓치진 않게, 깨우진 않게).
-         *  짧은 게 확실하면(30km 미만) 아무것도 안 한다. 원문은 어느 경우든 남겨 문구를 배운다. */
+        /* [2026-12-08 대표] "장거리 알람 다 할 필요 없어. 인천공항만."
+         *  우버 예약 요청 알림엔 도착지가 없고 거리(km)만 있다. 그래서 두 단계로 가른다.
+         *   ① 알림 글자에 인천공항이 보이면 → 바로 알람(김포는 제외).
+         *   ② 30km 이상인데 도착지를 모르면 → 소리 없이 우버 예약 목록을 열어 접근성이 카드 도착지를 읽는다.
+         *      인천공항 카드가 있을 때만 알람(airportCardSeen). 아니면 아무 일도 없다.
+         *      화면이 켜져 있고 다른 앱을 쓰는 중이면 화면을 빼앗지 않고 조용한 알림만 남긴다.
+         *   ③ 30km 미만 · 거리 모름 → 아무것도 안 한다. */
+        val airport = !full.contains("김포") && !full.contains("GMP", true) &&
+            Regex("인천공항|인천국제공항|ICN|Incheon|영종", RegexOption.IGNORE_CASE).containsMatchIn(full)
         val km = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*km", RegexOption.IGNORE_CASE).find(full)?.groupValues?.get(1)?.toDoubleOrNull()
         val body = listOf(title, text).filter { it.isNotBlank() }.joinToString(" · ")
+        lastUberPi = uberIntent
+        val uberOnTop = fgPkg == UBER_PKG && now - fgAt < 10 * 60_000L
+        val autoOn = BuildConfig.OWNER_AUTO_ACCEPT &&
+            ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getBoolean("owner_auto_accept", false)
         when {
-            airport || (km != null && km >= LONG_KM) ->
-{
-                /* [2026-12-07 대표] "우버 사용 중에 우버가 열릴 일은 아니고, 그땐 어떻게 하지?"
-                 *  우버가 이미 앞에 있으면(운행 중 길안내 등) 화면을 빼앗지 않는다 — 알람만 울린다.
-                 *  알람 알림을 누르면 그 예약 화면으로 간다(우버 알림의 PendingIntent 를 그대로 단다). */
-                lastUberPi = uberIntent
-                val uberOnTop = fgPkg == UBER_PKG
-                ring(ctx, (if (airport) "✈️ 공항 예약 요청" else "🛣️ 장거리 예약 요청 ${km?.toInt() ?: ""}km") +
-                    (if (uberOnTop) " — 눌러서 예약 보기" else " — 지금 우버 열기"), body, true)
-                if (!uberOnTop) openUber(ctx, uberIntent)
+            airport -> {
+                airportCheckUntil = now + 120_000L
+                ring(ctx, "✈️ 인천공항 예약 요청" + (if (autoOn) " — 자동 수락 시도" else if (uberOnTop) " — 눌러서 예약 보기" else " — 지금 우버 열기"), body, !autoOn)
+                if (autoOn) wake(ctx)
+                if (!uberOnTop || autoOn) openUber(ctx, uberIntent)
             }
-            km == null -> ring(ctx, "📅 우버 예약 요청(거리 모름)", body, false)
+            km != null && km >= LONG_KM -> {
+                airportCheckUntil = now + 120_000L
+                val screenOn = try { (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive } catch (e: Exception) { true }
+                when {
+                    uberOnTop -> {}                                   // 이미 우버 화면 — 접근성이 바로 읽는다
+                    !screenOn || autoOn -> { wake(ctx); openUber(ctx, uberIntent) }   // 쉬는 중 — 소리 없이 열어서 확인
+                    else -> ring(ctx, "🛣️ 장거리 예약 ${km.toInt()}km — 공항행인지 확인", body, false)  // 다른 앱 사용 중 — 화면 안 빼앗음
+                }
+            }
             else -> {}
         }
         logRaw(ctx, title, text, airport)
@@ -118,6 +141,15 @@ object UberReserveAlarm {
      *  없거나 실패하면 우버 앱을 그냥 연다. 백그라운드에서 화면을 여는 건 '다른 앱 위에 표시' 권한이 있어 허용된다.
      *  안드로이드 14+ 는 보내는 쪽이 백그라운드 시작을 명시해야 한다(MODE_BACKGROUND_ACTIVITY_START_ALLOWED).
      *  수락은 누르지 않는다 — 열어주기까지만. */
+    @Suppress("DEPRECATION")
+    private fun wake(ctx: Context) {
+        try {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            pm.newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK or android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP, "callradar:autoaccept")
+                .acquire(30_000L)
+        } catch (e: Exception) {}
+    }
+
     private fun openUber(ctx: Context, pi: PendingIntent?) {
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             var ok = false

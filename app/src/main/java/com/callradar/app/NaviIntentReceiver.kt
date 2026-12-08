@@ -731,6 +731,89 @@ class NaviIntentReceiver : AccessibilityService() {
      *   활성 창을 맨 앞에 둬서 기존 순서를 유지한다 — extractFare 가 '라벨 다음 줄'을 보므로
      *   순서가 바뀌면 금액 판정이 흔들린다. 창이 하나뿐인 평소에는 동작이 예전과 똑같다.
      */
+    /* ★ [2026-12-08 대표 지시] 우버 공항 예약 자동 수락 — **대표 개인 폰 APK 전용** (BuildConfig.OWNER_AUTO_ACCEPT).
+     *  실시간 콜은 물리 터치기가 맡고, 예약만 앱이 수락한다.
+     *  스토어 빌드에선 상수 false 라 R8 이 본문을 지운다 → 구글 '읽기만' 신고와 무관.
+     *  ▸ 조건: user 1 · 메뉴 토글(owner_auto_accept) ON · 우버 예약 목록 · 카드 도착지 인천공항/영종 · 김포 제외
+     *  ▸ 하루 3건, 15초 간격. AUTO_ACCEPT 로그. 누른 뒤 8초 동안 다음 화면을 AUTO_ACCEPT_AFTER 로 남긴다.
+     *  ▸ 확인창이 뜨면 한 번 더 누른다. */
+    @Volatile private var autoAcceptAt = 0L
+    @Volatile private var autoAcceptWatchUntil = 0L
+    @Volatile private var autoAcceptLastAfter = ""
+    private val AUTO_AIRPORT = Regex("인천국제공항|인천공항|제1여객터미널|제2여객터미널|영종|운서동|중산동|공항로|Incheon", RegexOption.IGNORE_CASE)
+    private fun nodeText(n: android.view.accessibility.AccessibilityNodeInfo?, sb: StringBuilder, depth: Int = 0) {
+        if (n == null || depth > 12) return
+        n.text?.toString()?.let { if (it.isNotBlank()) sb.append(it).append(" | ") }
+        for (i in 0 until n.childCount) nodeText(n.getChild(i), sb, depth + 1)
+    }
+    private fun clickUp(n: android.view.accessibility.AccessibilityNodeInfo?): Boolean {
+        var c = n; var d = 0
+        while (c != null && !c.isClickable && d < 6) { c = c.parent; d++ }
+        return c?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+    }
+    private fun tryOwnerAutoAccept(allText: String) {
+        if (!BuildConfig.OWNER_AUTO_ACCEPT) return
+        if (!com.callradar.app.UberReserveAlarm.isOwner(this)) return
+        val p = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+        if (!p.getBoolean("owner_auto_accept", false)) return
+        val now = System.currentTimeMillis()
+        if (now < autoAcceptWatchUntil) {
+            val snap = allText.replace("\n", " / ").take(300)
+            if (snap != autoAcceptLastAfter) { autoAcceptLastAfter = snap; sendDebugLog("AUTO_ACCEPT_AFTER", snap) }
+            if (allText.contains("예약") && !allText.contains("→")) {
+                for (root in collectRoots(UBER)) for (lab in listOf("확인", "수락", "예약 수락")) {
+                    root.findAccessibilityNodeInfosByText(lab).firstOrNull { it.text?.toString()?.trim() == lab }?.let {
+                        if (clickUp(it)) { sendDebugLog("AUTO_ACCEPT_CONFIRM", lab); autoAcceptWatchUntil = 0L; return }
+                    }
+                }
+            }
+            return
+        }
+        if (now - autoAcceptAt < 15_000L) return
+        if (!allText.contains("수락") || !allText.contains("→")) return
+        val day = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.KOREA).apply { timeZone = java.util.TimeZone.getTimeZone("Asia/Seoul") }.format(java.util.Date(now))
+        val cnt = if (p.getString("auto_accept_day", "") == day) p.getInt("auto_accept_cnt", 0) else 0
+        if (cnt >= 3) return
+        val c = findAirportCards().firstOrNull() ?: return
+        if (clickUp(c.first)) {
+            autoAcceptAt = now; autoAcceptWatchUntil = now + 8_000L; autoAcceptLastAfter = ""
+            p.edit().putString("auto_accept_day", day).putInt("auto_accept_cnt", cnt + 1).apply()
+            sendDebugLog("AUTO_ACCEPT", c.second.replace("\n", " ").take(300))
+        }
+    }
+
+    /** 우버 예약 목록에서 도착지가 인천공항(김포 제외)인 카드의 [수락 버튼, 카드 글자]. */
+    private fun findAirportCards(): List<Pair<android.view.accessibility.AccessibilityNodeInfo, String>> {
+        val out = mutableListOf<Pair<android.view.accessibility.AccessibilityNodeInfo, String>>()
+        for (root in collectRoots(UBER)) {
+            for (btn in root.findAccessibilityNodeInfosByText("수락")) {
+                if (btn.text?.toString()?.trim() != "수락") continue
+                var card = btn.parent; var depth = 0; var cardText = ""
+                while (card != null && depth < 5) {
+                    val sb = StringBuilder(); nodeText(card, sb); cardText = sb.toString()
+                    if (cardText.contains("→")) break
+                    card = card.parent; depth++
+                }
+                if (cardText.split("→").size != 2) continue          // 카드 한 장 단위가 아니면 건너뛴다
+                val dest = cardText.substringAfter("→")
+                if (dest.contains("김포") || !AUTO_AIRPORT.containsMatchIn(dest)) continue
+                out += btn to cardText
+            }
+        }
+        return out
+    }
+
+    /** 장거리 예약 알림 직후, 우버 화면에 인천공항 카드가 보이면 알람(자동 수락이 켜져 있으면 그쪽이 처리). */
+    private fun checkAirportCard(allText: String) {
+        if (System.currentTimeMillis() > com.callradar.app.UberReserveAlarm.airportCheckUntil) return
+        if (!com.callradar.app.UberReserveAlarm.isOwner(this)) return
+        if (!allText.contains("수락") || !allText.contains("→")) return
+        if (BuildConfig.OWNER_AUTO_ACCEPT && getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getBoolean("owner_auto_accept", false)) return
+        val c = findAirportCards().firstOrNull() ?: return
+        sendDebugLog("AIRPORT_CARD", c.second.replace("\n", " ").take(300))
+        com.callradar.app.UberReserveAlarm.airportCardSeen(this, c.second)
+    }
+
     private fun collectRoots(pkg: String?): List<android.view.accessibility.AccessibilityNodeInfo> {
         val out = ArrayList<android.view.accessibility.AccessibilityNodeInfo>(3)
         fun ok(r: android.view.accessibility.AccessibilityNodeInfo?): Boolean =
@@ -1466,6 +1549,7 @@ class NaviIntentReceiver : AccessibilityService() {
              *    그래서 지금은 **읽고 로그만 남긴다** — 화면값과 두 가지 환원값을 같이 적어두고,
              *    내일 그 운행이 실제로 얼마로 들어오는지 전표로 확인한 뒤에 기록을 붙인다.
              *    예약은 오늘 받고 운행은 내일이라, 짝짓는 단서(시각·목적지)도 그때 확인해야 한다. */
+            if (pkg == UBER) try { if (BuildConfig.OWNER_AUTO_ACCEPT) tryOwnerAutoAccept(allText); checkAirportCard(allText) } catch (e: Exception) {}   // [대표 전용] 인천공항 예약 카드
             if (pkg == UBER) try {
                 val rm = Regex("""미터기\s*요금\s*\+\s*₩\s*([0-9,]{3,9})""").find(allText)
                 if (rm != null) {

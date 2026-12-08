@@ -36,6 +36,9 @@ android {
         versionName = "3.6.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // [v22] 카카오맵 네이티브 앱 키 — local.properties의 KAKAO_NATIVE_KEY 사용(코드/깃에 하드코딩 X)
+        /* [2026-12-08] 대표 개인 폰 전용 기능(우버 공항 예약 자동 수락). 스토어 빌드는 false → R8 이 코드를 걷어낸다.
+         *  개인용 빌드만: gradlew -PownerBuild=true :app:assembleOnestoreRelease */
+        buildConfigField("boolean", "OWNER_AUTO_ACCEPT", if (project.findProperty("ownerBuild") == "true") "true" else "false")
         buildConfigField("String", "KAKAO_NATIVE_KEY", "\"${keystoreProps.getProperty("KAKAO_NATIVE_KEY") ?: ""}\"")
         // [v43] 카카오 네이티브 로그인 SDK 리다이렉트 스킴(kakao{네이티브키}://oauth) 매니페스트 치환값
         manifestPlaceholders["KAKAO_NATIVE_KEY"] = keystoreProps.getProperty("KAKAO_NATIVE_KEY") ?: ""
