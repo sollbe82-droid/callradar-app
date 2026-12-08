@@ -53,7 +53,7 @@ class ComplaintActivity : ComponentActivity() {
     }
 }
 
-private data class CType(val icon: String, val name: String, val body: String)
+private data class CType(val icon: String, val name: String, val body: String, val safety: Boolean = false)
 
 private val TYPES = listOf(
     CType("🚕", "택시승강장 불법 주정차", "택시승강장에 일반 차량이 주정차해 있어 택시가 손님을 태우지 못하고 있습니다. 단속 부탁드립니다."),
@@ -62,8 +62,10 @@ private val TYPES = listOf(
     CType("🛣️", "차선·표지 훼손", "차선이나 도로표지가 지워져 잘 보이지 않습니다. 정비 부탁드립니다."),
     CType("🏚️", "승강장 시설 고장", "택시승강장 시설(표지판·조명·안내판 등)이 고장 나 있습니다. 수리 부탁드립니다."),
     CType("🚧", "공사·적치물로 통행 방해", "공사 자재나 적치물이 도로를 막고 있어 통행이 어렵습니다. 확인 부탁드립니다."),
+    CType("✈️", "공항 불법 호객·불법 영업", "차량번호: (적어 주세요)\n위치: 인천공항 (T1/T2 · ○층 ○번 출구)\n내용: 택시 승차장 밖에서 승객에게 접근해 요금을 흥정하며 호객했습니다. (미터기 미사용 / 자가용·렌트 차량 영업이면 적어 주세요)\n영상 첨부합니다.", safety = true),
     CType("✏️", "기타", "")
 )
+private const val SAFETY_URL = "https://www.safetyreport.go.kr"
 
 private const val HIST = "complaint_history"
 
@@ -104,15 +106,18 @@ private fun ComplaintScreen(onBack: () -> Unit) {
     val now = remember { SimpleDateFormat("M월 d일 HH:mm", Locale.KOREA).format(Date()) }
     LaunchedEffect(Unit) { addr = withContext(Dispatchers.IO) { currentAddress(ctx) } }
 
+    /* 서울 밖이면 120(서울시) 창구가 아니다 → 안전신문고로 보낸다. 공항 유형은 영상 첨부가 필요해 늘 안전신문고. */
+    fun useSafety(t: CType) = t.safety || (addr.isNotBlank() && !addr.contains("서울"))
     fun compose(t: CType): String =
-        "[${t.name}]\n위치: ${addr.ifBlank { "(위치를 적어 주세요)" }}\n시각: $now\n${t.body.ifBlank { "(내용을 적어 주세요)" }}"
+        if (t.safety) "[${t.name}]\n발생 시각: $now\n${t.body}"
+        else "[${t.name}]\n위치: ${addr.ifBlank { "(위치를 적어 주세요)" }}\n시각: $now\n${t.body.ifBlank { "(내용을 적어 주세요)" }}"
 
     Column(Modifier.fillMaxSize().background(AppTheme.bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 24.dp, bottom = 8.dp)) {
             TextButton(onClick = onBack) { Text("‹", fontSize = 22.sp, color = AppTheme.text) }
-            Text("📢 현장 민원 (120)", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = AppTheme.text)
+            Text("📢 현장 민원", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = AppTheme.text)
         }
-        Text("운행 중 본 문제를 서울시 120 다산콜센터에 문자로 보냅니다. 위치와 시각은 자동으로 채워지고, 보내기는 직접 누르시면 됩니다.",
+        Text("운행 중 본 문제를 신고합니다. 서울은 120 문자로, 공항·서울 밖이나 영상이 있는 신고는 안전신문고로 연결해요. 위치와 시각은 자동으로 채워져요.",
             fontSize = 12.sp, color = Color(0xFF9CA3AF), modifier = Modifier.padding(bottom = 12.dp))
         Text(if (addr.isBlank()) "📍 위치를 못 찾았어요 — 문장에서 직접 적어 주세요" else "📍 $addr",
             fontSize = 12.sp, color = accent, modifier = Modifier.padding(bottom = 10.dp))
@@ -144,7 +149,23 @@ private fun ComplaintScreen(onBack: () -> Unit) {
             OutlinedTextField(value = text, onValueChange = { text = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp),
                 textStyle = LocalTextStyle.current.copy(fontSize = 14.sp, color = AppTheme.text))
             Spacer(Modifier.height(12.dp))
-            Button(onClick = {
+            if (useSafety(t)) {
+                Text("안전신문고 신고 순서 (설치·로그인 없이 됩니다)\n① 아래 버튼 → 문장이 복사되고 안전신문고가 열려요\n② 안전신고 → '자동차·교통위반' 선택\n③ 영상 첨부 (한 개 130MB까지 · 넘으면 필요한 부분만 잘라서)\n④ 내용 칸에 붙여넣기 → 위치·차량번호·일시 확인\n⑤ 휴대폰 인증번호 입력 → 처리기관 확인 → 신청" +
+                    (if (t.safety) "\n\n· 공항은 인천 관할이에요(처리기관: 인천 중구청 등). 자가용·렌트 불법 영업은 인천시 신고포상금 대상이에요.\n· 영상은 기관에만 제출하세요. 단톡방·SNS에 올리면 초상권 문제가 생길 수 있어요. 촬영은 안전한 거리에서." else ""),
+                    fontSize = 12.sp, color = Color(0xFFD1D5DB), modifier = Modifier.padding(bottom = 10.dp))
+                Button(onClick = {
+                    try {
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("신고 내용", text))
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SAFETY_URL)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        saveHistory(ctx, t.name + " (안전신문고)", addr); hist = loadHistory(ctx); sel = null
+                    } catch (e: Exception) {
+                        android.widget.Toast.makeText(ctx, "브라우저를 열 수 없어요", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }, modifier = Modifier.fillMaxWidth().height(50.dp), colors = ButtonDefaults.buttonColors(containerColor = accent), shape = RoundedCornerShape(12.dp)) {
+                    Text("📋 복사하고 안전신문고 열기", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            } else Button(onClick = {
                 try {
                     ctx.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:120")).apply {
                         putExtra("sms_body", text); addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

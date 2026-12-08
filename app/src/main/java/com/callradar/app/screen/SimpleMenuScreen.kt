@@ -119,7 +119,7 @@ fun SimpleMenuScreen(
                     }
                 }
             }
-            MenuRow("📢", "현장 민원 (120)", "승강장 불법주차·도로 파손 등 — 위치 자동으로 문자 접수") { com.callradar.app.ComplaintActivity.start(context) }
+            MenuRow("📢", "현장 민원", "승강장 불법주차·도로 파손·공항 불법 호객 — 위치 자동 신고") { com.callradar.app.ComplaintActivity.start(context) }
             if (com.callradar.app.UberReserveAlarm.isOwner(context)) MenuRow("🔔", "예약 알람 시연", "장거리 예약 요청이 오면 이렇게 울려요 · 3초 뒤 우버가 열려요") { com.callradar.app.UberReserveAlarm.demo(context) }
             MenuRow("⚙️", "기사 설정", "유형·사납금·가스·수수료·연차") { onOpen("driver_settings") }   // [#버그수정] settlement(일일마감)과 충돌하던 것 분리
             // [영업일 시각] 간편모드에서도 바로 설정 — 자정 넘긴 운행을 어느 날 매출로 묶을지 기준

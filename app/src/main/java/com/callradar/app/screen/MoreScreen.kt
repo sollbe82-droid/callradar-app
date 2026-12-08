@@ -873,7 +873,7 @@ private fun MoreHome(userId: String, onLogout: () -> Unit, onOpenDailySettlement
             },
             if (!CORE_ONLY) MoreEntry("🚕", "예약 요청 (단골)", "명함 QR로 받은 예약 확인·수락", chevron = true) { onNavigate(R_BOOKINGS) } else null,
             if (!CORE_ONLY) MoreEntry("📅", "이벤트·수요 정보", "내 지역 축제·공연·수요 (온·오프)", chevron = true) { onNavigate(R_EVENTS) } else null,
-            MoreEntry("📢", "현장 민원 (120)", "승강장 불법주차·도로 파손 등 — 위치 자동으로 문자 접수", chevron = true) { com.callradar.app.ComplaintActivity.start(context) },
+            MoreEntry("📢", "현장 민원", "승강장 불법주차·도로 파손·공항 불법 호객 — 위치 자동 신고", chevron = true) { com.callradar.app.ComplaintActivity.start(context) },
             MoreEntry("💬", "오픈톡방", "아이디어·개선·버그 제보 환영", chevron = true) {
                 try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(OPEN_CHAT_URL))) } catch (e: Exception) {}
             },
