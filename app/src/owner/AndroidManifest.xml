@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 대표 개인 APK 전용(-PownerBuild=true). 스토어 빌드에는 합쳐지지 않는다. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <queries><package android:name="com.ubercab.driver" /></queries>
+</manifest>

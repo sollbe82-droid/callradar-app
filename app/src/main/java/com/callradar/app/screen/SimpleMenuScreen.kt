@@ -120,15 +120,7 @@ fun SimpleMenuScreen(
                 }
             }
             MenuRow("📢", "현장 민원", "승강장 불법주차·도로 파손·공항 불법 호객 — 위치 자동 신고") { com.callradar.app.ComplaintActivity.start(context) }
-            if (com.callradar.app.BuildConfig.OWNER_AUTO_ACCEPT && com.callradar.app.UberReserveAlarm.isOwner(context)) {
-                val ap = context.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
-                var aaOn by remember { mutableStateOf(ap.getBoolean("owner_auto_accept", false)) }
-                MenuRow("🤖", "공항 예약 자동 수락 · ${if (aaOn) "켜짐" else "꺼짐"}", "쉴 때만 켜세요 · 인천공항·영종행만 · 하루 3건") {
-                    aaOn = !aaOn; ap.edit().putBoolean("owner_auto_accept", aaOn).apply()
-                    android.widget.Toast.makeText(context, if (aaOn) "자동 수락 켬 — 화면 잠금이 풀려 있어야 동작해요" else "자동 수락 끔", android.widget.Toast.LENGTH_LONG).show()
-                }
-            }
-            if (com.callradar.app.UberReserveAlarm.isOwner(context)) MenuRow("🔔", "예약 알람 시연", "장거리 예약 요청이 오면 이렇게 울려요 · 3초 뒤 우버가 열려요") { com.callradar.app.UberReserveAlarm.demo(context) }
+            com.callradar.app.Owner.menuItems(context).forEach { m -> MenuRow(m.icon, m.title, m.sub) { m.action(context) } }
             MenuRow("⚙️", "기사 설정", "유형·사납금·가스·수수료·연차") { onOpen("driver_settings") }   // [#버그수정] settlement(일일마감)과 충돌하던 것 분리
             // [영업일 시각] 간편모드에서도 바로 설정 — 자정 넘긴 운행을 어느 날 매출로 묶을지 기준
             run {

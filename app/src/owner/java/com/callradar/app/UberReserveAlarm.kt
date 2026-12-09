@@ -28,7 +28,10 @@ object UberReserveAlarm {
     private const val CH = "callradar_uber_reserve_offer"
     private const val NID = 4400
     private const val UBER_PKG = "com.ubercab.driver"
-    private const val LONG_KM = 30.0
+    /* [2026-12-09 대표] 30km 로는 고양(30.9km) 같은 비공항 장거리에도 우버가 열렸다. 서울·경기 → 인천공항은
+     *  보통 40km·45분을 넘는다. 도착지를 모를 땐 둘 다 넘을 때만 확인하러 연다. */
+    private const val LONG_KM = 40.0
+    private const val LONG_MIN = 45
     private const val CH_QUIET = "callradar_uber_reserve_quiet"
     @Volatile private var lastKey = ""
     /* 지금 맨 앞 앱(접근성이 창 전환 때 채운다). 우버를 이미 쓰고 있으면 화면을 바꾸지 않는다. */
@@ -53,6 +56,8 @@ object UberReserveAlarm {
 
     /** CallCaptureService 에서 우버 알림마다 부른다. 처리했으면 true. */
     fun onUberNotif(ctx: Context, title: String, text: String, uberIntent: PendingIntent? = null): Boolean {
+        // [2026-12-09] 대표 개인 빌드에서만. 같은 계정으로 로그인한 보조폰(스토어 빌드)에서 울리고 우버가 열리던 것을 막는다.
+        if (!Owner.ON) return false
         if (!isOwner(ctx)) return false
         val full = "$title\n$text"
         if (!full.contains("예약") && !full.contains("Reserv", true) && !full.contains("Scheduled", true)) return false
@@ -71,15 +76,16 @@ object UberReserveAlarm {
         val airport = !full.contains("김포") && !full.contains("GMP", true) &&
             Regex("인천공항|인천국제공항|ICN|Incheon|영종", RegexOption.IGNORE_CASE).containsMatchIn(full)
         val km = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*km", RegexOption.IGNORE_CASE).find(full)?.groupValues?.get(1)?.toDoubleOrNull()
+        val mins = Regex("([0-9]{2,3})\\s*분").find(full)?.groupValues?.get(1)?.toIntOrNull()
         val body = listOf(title, text).filter { it.isNotBlank() }.joinToString(" · ")
         lastUberPi = uberIntent
         val uberOnTop = fgPkg == UBER_PKG && now - fgAt < 10 * 60_000L
         /* [2026-12-08 대표] "10분 지나면 폰 화면이 잠겨버린다." 보안 잠금이 걸려 있으면 우버 화면이 잠금 위로
          *  못 떠서 자동 수락이 불가능하다. 그땐 조용히 넘기지 말고 크게 울려 잠금만 풀게 한다. */
         val locked = try { (ctx.getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked } catch (e: Exception) { false }
-        val autoOn = BuildConfig.OWNER_AUTO_ACCEPT && !locked &&
+        val autoOn = Owner.ON && !locked &&
             ctx.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getBoolean("owner_auto_accept", false)
-        val lockNote = if (locked && BuildConfig.OWNER_AUTO_ACCEPT) " — 잠금 풀면 자동 수락" else null
+        val lockNote = if (locked && Owner.ON) " — 잠금 풀면 자동 수락" else null
         when {
             airport -> {
                 airportCheckUntil = now + 120_000L
@@ -87,7 +93,7 @@ object UberReserveAlarm {
                 if (autoOn) wake(ctx)
                 if (!uberOnTop || autoOn) openUber(ctx, uberIntent)
             }
-            km != null && km >= LONG_KM -> {
+            km != null && km >= LONG_KM && (mins == null || mins >= LONG_MIN) -> {
                 airportCheckUntil = now + 120_000L
                 val screenOn = try { (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive } catch (e: Exception) { true }
                 when {
@@ -146,6 +152,11 @@ object UberReserveAlarm {
      *  없거나 실패하면 우버 앱을 그냥 연다. 백그라운드에서 화면을 여는 건 '다른 앱 위에 표시' 권한이 있어 허용된다.
      *  안드로이드 14+ 는 보내는 쪽이 백그라운드 시작을 명시해야 한다(MODE_BACKGROUND_ACTIVITY_START_ALLOWED).
      *  수락은 누르지 않는다 — 열어주기까지만. */
+    /** 자동 수락이 된 뒤 남기는 알림(반복 소리 없음). 자다 깨서 무슨 예약을 잡았는지 바로 보이게. */
+    fun accepted(ctx: Context, title: String, body: String) {
+        try { ring(ctx, title, body.take(200), false) } catch (e: Exception) {}
+    }
+
     @Suppress("DEPRECATION")
     private fun wake(ctx: Context) {
         try {

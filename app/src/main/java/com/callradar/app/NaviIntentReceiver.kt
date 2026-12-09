@@ -289,7 +289,7 @@ class NaviIntentReceiver : AccessibilityService() {
     }
 
     // [v3.1 추가] 디버그 로그 서버 전송
-    private fun sendDebugLog(event: String, detail: String) {
+    internal fun sendDebugLog(event: String, detail: String) {
         Thread {
             try {
                 val prefs = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
@@ -437,7 +437,7 @@ class NaviIntentReceiver : AccessibilityService() {
         touchAlive()   // ★ 게이트보다 **먼저**. 게이트에 막혀도 '서비스는 살아 있었다'는 사실은 남아야 한다.
         if (!isAdmin() || !autoOn()) return   // [게이트] 관리자 아니거나 자동기록 OFF면: 자동 파싱·트립생성 전부 스킵
         val pkg = event.packageName?.toString() ?: return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != "com.android.systemui") { UberReserveAlarm.fgPkg = pkg; UberReserveAlarm.fgAt = System.currentTimeMillis() }
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != "com.android.systemui") { Owner.noteFg(pkg); }
         if (pkg !in TAXI_APPS) return
         // [관리자 게이트] 접근성 켠 뒤에 관리자 해금한 경우 + [#103] 재부팅 대기 상태에서 첫 택시앱 이벤트 → 여기서 1회 지연 시작.
         if (!locStarted) { try {
@@ -627,7 +627,7 @@ class NaviIntentReceiver : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
             val clickedText = event.contentDescription?.toString()
                 ?: event.text?.firstOrNull()?.toString() ?: ""
-            if (pkg == UBER && clickedText.trim().startsWith("콜 수락")) try { trOnTap() } catch (e: Exception) {}   // [대표 전용] 운행리스트 반응시간
+            if (pkg == UBER) try { Owner.onUberClick(this, clickedText) } catch (e: Exception) {}
             Log.d(TAG, "클릭 감지: $clickedText")
             // [v3.1t] 우버 완료 버튼 클릭 → 즉시 금액 읽기
             // 구버전: "일반 콜 운행완료" / 신버전: "일반 콜 완료"(수금화면) 둘 다 감지
@@ -734,143 +734,7 @@ class NaviIntentReceiver : AccessibilityService() {
      *   활성 창을 맨 앞에 둬서 기존 순서를 유지한다 — extractFare 가 '라벨 다음 줄'을 보므로
      *   순서가 바뀌면 금액 판정이 흔들린다. 창이 하나뿐인 평소에는 동작이 예전과 똑같다.
      */
-    /* ★ [2026-12-08 대표 지시] 우버 공항 예약 자동 수락 — **대표 개인 폰 APK 전용** (BuildConfig.OWNER_AUTO_ACCEPT).
-     *  실시간 콜은 물리 터치기가 맡고, 예약만 앱이 수락한다.
-     *  스토어 빌드에선 상수 false 라 R8 이 본문을 지운다 → 구글 '읽기만' 신고와 무관.
-     *  ▸ 조건: user 1 · 메뉴 토글(owner_auto_accept) ON · 우버 예약 목록 · 카드 도착지 인천공항/영종 · 김포 제외
-     *  ▸ 하루 3건, 15초 간격. AUTO_ACCEPT 로그. 누른 뒤 8초 동안 다음 화면을 AUTO_ACCEPT_AFTER 로 남긴다.
-     *  ▸ 확인창이 뜨면 한 번 더 누른다. */
-    @Volatile private var autoAcceptAt = 0L
-    @Volatile private var autoAcceptWatchUntil = 0L
-    @Volatile private var autoAcceptLastAfter = ""
-    private val INCHEON_ORIGIN = Regex("인천|영종|운서동|송도|청라|부평|계양|연수구|남동구|미추홀|검단|인스파이어")
-    private val AUTO_AIRPORT = Regex("인천국제공항|인천공항|제1여객터미널|제2여객터미널|영종|운서동|인스파이어|Incheon", RegexOption.IGNORE_CASE)
-    private fun nodeText(n: android.view.accessibility.AccessibilityNodeInfo?, sb: StringBuilder, depth: Int = 0) {
-        if (n == null || depth > 12) return
-        n.text?.toString()?.let { if (it.isNotBlank()) sb.append(it).append(" | ") }
-        for (i in 0 until n.childCount) nodeText(n.getChild(i), sb, depth + 1)
-    }
-    private fun clickUp(n: android.view.accessibility.AccessibilityNodeInfo?): Boolean {
-        var c = n; var d = 0
-        while (c != null && !c.isClickable && d < 6) { c = c.parent; d++ }
-        return c?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
-    }
-    private fun tryOwnerAutoAccept(allText: String) {
-        if (!BuildConfig.OWNER_AUTO_ACCEPT) return
-        if (!com.callradar.app.UberReserveAlarm.isOwner(this)) return
-        val p = getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
-        if (!p.getBoolean("owner_auto_accept", false)) return
-        val now = System.currentTimeMillis()
-        if (now < autoAcceptWatchUntil) {
-            val snap = allText.replace("\n", " / ").take(300)
-            if (snap != autoAcceptLastAfter) { autoAcceptLastAfter = snap; sendDebugLog("AUTO_ACCEPT_AFTER", snap) }
-            if (allText.contains("예약") && !allText.contains("→")) {
-                for (root in collectRoots(UBER)) for (lab in listOf("확인", "수락", "예약 수락")) {
-                    root.findAccessibilityNodeInfosByText(lab).firstOrNull { it.text?.toString()?.trim() == lab }?.let {
-                        if (clickUp(it)) { sendDebugLog("AUTO_ACCEPT_CONFIRM", lab); autoAcceptWatchUntil = 0L; return }
-                    }
-                }
-            }
-            return
-        }
-        if (now - autoAcceptAt < 15_000L) return
-        if (!allText.contains("수락") || !allText.contains("→")) return
-        val day = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.KOREA).apply { timeZone = java.util.TimeZone.getTimeZone("Asia/Seoul") }.format(java.util.Date(now))
-        val cnt = if (p.getString("auto_accept_day", "") == day) p.getInt("auto_accept_cnt", 0) else 0
-        if (cnt >= 3) return
-        val c = findAirportCards().firstOrNull() ?: return
-        if (clickUp(c.first)) {
-            autoAcceptAt = now; autoAcceptWatchUntil = now + 8_000L; autoAcceptLastAfter = ""
-            p.edit().putString("auto_accept_day", day).putInt("auto_accept_cnt", cnt + 1).apply()
-            sendDebugLog("AUTO_ACCEPT", c.second.replace("\n", " ").take(300))
-        }
-    }
-
-    /** 우버 예약 목록에서 도착지가 인천공항(김포 제외)인 카드의 [수락 버튼, 카드 글자]. */
-    private fun findAirportCards(): List<Pair<android.view.accessibility.AccessibilityNodeInfo, String>> {
-        val out = mutableListOf<Pair<android.view.accessibility.AccessibilityNodeInfo, String>>()
-        for (root in collectRoots(UBER)) {
-            for (btn in root.findAccessibilityNodeInfosByText("수락")) {
-                if (btn.text?.toString()?.trim() != "수락") continue
-                var card = btn.parent; var depth = 0; var cardText = ""
-                while (card != null && depth < 5) {
-                    val sb = StringBuilder(); nodeText(card, sb); cardText = sb.toString()
-                    if (cardText.contains("→")) break
-                    card = card.parent; depth++
-                }
-                if (cardText.split("→").size != 2) continue          // 카드 한 장 단위가 아니면 건너뛴다
-                val dest = cardText.substringAfter("→")
-                // [2026-12-09] '중산동'은 영종에도 고양 일산에도 있다 — 실측으로 일산 중산동 단거리가 공항으로 잡혔다. 동 이름만으로 판단하지 않는다.
-                if (dest.contains("김포") || dest.contains("고양") || dest.contains("일산") || !AUTO_AIRPORT.containsMatchIn(dest)) continue
-                // [2026-12-09 대표] 서울·경기 출발만. 인천(운서동·송도 등)에서 공항 가는 콜은 "너무 싸서" 뺀다.
-                if (INCHEON_ORIGIN.containsMatchIn(cardText.substringBefore("→"))) continue
-                out += btn to cardText
-            }
-        }
-        return out
-    }
-
-    /** 장거리 예약 알림 직후, 우버 화면에 인천공항 카드가 보이면 알람(자동 수락이 켜져 있으면 그쪽이 처리). */
-    private fun checkAirportCard(allText: String) {
-        if (System.currentTimeMillis() > com.callradar.app.UberReserveAlarm.airportCheckUntil) return
-        if (!com.callradar.app.UberReserveAlarm.isOwner(this)) return
-        if (!allText.contains("수락") || !allText.contains("→")) return
-        if (BuildConfig.OWNER_AUTO_ACCEPT && getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getBoolean("owner_auto_accept", false)) return
-        val c = findAirportCards().firstOrNull() ?: return
-        sendDebugLog("AIRPORT_CARD", c.second.replace("\n", " ").take(300))
-        com.callradar.app.UberReserveAlarm.airportCardSeen(this, c.second)
-    }
-
-    /* ★ [2026-12-09 대표] "녹화 안 해도 콜을 수락한 시간을 체크할 수 있나?"
-     *  우버 운행리스트(Trip Radar) 콜카드: 뜬 시각 → '콜 수락' 탭 시각 → '매칭 진행 중' → 결과를 ms 로 남긴다.
-     *  결과 문구는 우버 리소스로 확인: driver_offers_job_board_snackbar_invalidation = "모든 요청이 수락되었습니다".
-     *  확정됐을 때의 화면 문구는 아직 모른다 → 매칭이 끝난 뒤 3초 동안 안 지면 다음 화면 글자를 TR_RESULT 로 남겨 배운다.
-     *  ▸ 대표 폰(user 1)만. 카드엔 손님 출발·도착지가 있어 다른 기사 것은 모으지 않는다(위 호출료 절과 같은 원칙). */
-    @Volatile private var trCardAt = 0L
-    @Volatile private var trCardKey = ""
-    @Volatile private var trCardText = ""
-    @Volatile private var trTapAt = 0L
-    @Volatile private var trMatchAt = 0L
-    @Volatile private var trEndSeenAt = 0L
-    @Volatile private var trDone = true
-    private fun trFlat(t: String) = t.replace("\n", " / ").take(220)
-    private fun trTimes(now: Long) = "반응 ${trTapAt - trCardAt}ms · 매칭표시 ${if (trMatchAt > 0) "${trMatchAt - trTapAt}ms" else "-"} · 결과 ${now - trTapAt}ms"
-    private fun trOnScreen(t: String) {
-        if (!com.callradar.app.UberReserveAlarm.isOwner(this)) return
-        val now = System.currentTimeMillis()
-        if (t.contains("콜 수락") && t.contains("운행") && !t.contains("매칭 진행")) {
-            val k = t.take(140)
-            if (k != trCardKey) {
-                trCardKey = k; trCardAt = now; trCardText = t; trTapAt = 0L; trMatchAt = 0L; trEndSeenAt = 0L; trDone = false
-                sendDebugLog("TR_CARD", "${trFlat(t)} | gps ${"%.5f".format(LocationTrackingService.currentLat)},${"%.5f".format(LocationTrackingService.currentLng)}")
-            }
-        }
-        // 탭 이벤트를 못 받았어도 '매칭 진행 중'이 보이면 그 순간을 탭으로 본다(반응시간은 몇백 ms 늦게 잡힌다 — 표시해 둔다).
-        if (!trDone && trTapAt == 0L && trCardAt > 0L && t.contains("매칭 진행")) {
-            trTapAt = now; trMatchAt = now; sendDebugLog("TR_TAP", "반응≤${now - trCardAt}ms (탭 이벤트 없음, 매칭화면 기준)")
-        }
-        if (trDone || trTapAt == 0L) return
-        if (trMatchAt == 0L && t.contains("매칭")) trMatchAt = now
-        if (t.contains("모든 요청이 수락되었습니다")) {
-            trDone = true; sendDebugLog("TR_LOST", "${trTimes(now)} | ${trFlat(trCardText).take(160)}"); return
-        }
-        if (now - trTapAt > 60_000L) { trDone = true; return }
-        if (!t.contains("매칭") && !t.contains("콜 수락")) {
-            if (trEndSeenAt == 0L) trEndSeenAt = now
-            else if (now - trEndSeenAt > 3_000L) {
-                trDone = true; sendDebugLog("TR_RESULT", "${trTimes(now)} | 다음화면 ${trFlat(t).take(180)} | 카드 ${trFlat(trCardText).take(120)}")
-            }
-        }
-    }
-    private fun trOnTap() {
-        if (!com.callradar.app.UberReserveAlarm.isOwner(this)) return
-        val now = System.currentTimeMillis()
-        if (trCardAt == 0L || now - trCardAt > 60_000L || trTapAt > 0L) return
-        trTapAt = now
-        sendDebugLog("TR_TAP", "반응 ${now - trCardAt}ms | gps ${"%.5f".format(LocationTrackingService.currentLat)},${"%.5f".format(LocationTrackingService.currentLng)}")
-    }
-
-    private fun collectRoots(pkg: String?): List<android.view.accessibility.AccessibilityNodeInfo> {
+    internal fun collectRoots(pkg: String?): List<android.view.accessibility.AccessibilityNodeInfo> {
         val out = ArrayList<android.view.accessibility.AccessibilityNodeInfo>(3)
         fun ok(r: android.view.accessibility.AccessibilityNodeInfo?): Boolean =
             r != null && (pkg == null || r.packageName?.toString() == pkg)
@@ -909,7 +773,7 @@ class NaviIntentReceiver : AccessibilityService() {
             // 창이 둘 이상 잡힌 순간이 바로 예전에 놓치던 순간이다. 얼마나 자주인지 보려고 남긴다.
             if (roots.size > 1) sendDebugLog("MULTI_WINDOW", "$pkg | 창 ${roots.size}개 | 줄 ${lines.size}")
             val allText = lines.joinToString("\n")
-            if (pkg == UBER) try { trOnScreen(allText) } catch (e: Exception) {}   // [대표 전용] 운행리스트 결과
+            if (pkg == UBER) try { Owner.onUberScreen(this, allText) } catch (e: Exception) {}
             com.callradar.app.HomewardAlert.noteScreen(allText)   // [2026-12-03] 귀로 팝업이 결제 화면을 덮지 않게
             Log.d(TAG, "택시앱($lastPlatform) 화면:\n${allText.take(500)}")
 
@@ -1606,7 +1470,6 @@ class NaviIntentReceiver : AccessibilityService() {
              *    그래서 지금은 **읽고 로그만 남긴다** — 화면값과 두 가지 환원값을 같이 적어두고,
              *    내일 그 운행이 실제로 얼마로 들어오는지 전표로 확인한 뒤에 기록을 붙인다.
              *    예약은 오늘 받고 운행은 내일이라, 짝짓는 단서(시각·목적지)도 그때 확인해야 한다. */
-            if (pkg == UBER) try { if (BuildConfig.OWNER_AUTO_ACCEPT) tryOwnerAutoAccept(allText); checkAirportCard(allText) } catch (e: Exception) {}   // [대표 전용] 인천공항 예약 카드
             if (pkg == UBER) try {
                 val rm = Regex("""미터기\s*요금\s*\+\s*₩\s*([0-9,]{3,9})""").find(allText)
                 if (rm != null) {

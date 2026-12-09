@@ -36,9 +36,6 @@ android {
         versionName = "3.6.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // [v22] 카카오맵 네이티브 앱 키 — local.properties의 KAKAO_NATIVE_KEY 사용(코드/깃에 하드코딩 X)
-        /* [2026-12-08] 대표 개인 폰 전용 기능(우버 공항 예약 자동 수락). 스토어 빌드는 false → R8 이 코드를 걷어낸다.
-         *  개인용 빌드만: gradlew -PownerBuild=true :app:assembleOnestoreRelease */
-        buildConfigField("boolean", "OWNER_AUTO_ACCEPT", if (project.findProperty("ownerBuild") == "true") "true" else "false")
         buildConfigField("String", "KAKAO_NATIVE_KEY", "\"${keystoreProps.getProperty("KAKAO_NATIVE_KEY") ?: ""}\"")
         // [v43] 카카오 네이티브 로그인 SDK 리다이렉트 스킴(kakao{네이티브키}://oauth) 매니페스트 치환값
         manifestPlaceholders["KAKAO_NATIVE_KEY"] = keystoreProps.getProperty("KAKAO_NATIVE_KEY") ?: ""
@@ -48,6 +45,13 @@ android {
     //    2026-08-28 결정으로 play flavor 에도 접근성이 선언돼 있다(app/src/play/AndroidManifest.xml 참조).
     //    그 주석 하나 때문에 "플레이는 반쪽 앱"이라는 잘못된 진단을 한 번 했다. 코드를 보고 말할 것.
     flavorDimensions += "store"
+    /* ★ [2026-12-09 대표] 대표 개인 APK 전용 코드는 src/owner 에만 있다. 스토어 빌드는 src/ownerstub(빈 껍데기).
+     *  "스토어에 올리는 건 이런 흔적조차도 없게." 개인용: gradlew -PownerBuild=true :app:assembleOnestoreRelease */
+    val ownerBuild = project.findProperty("ownerBuild") == "true"
+    val ownerSrc = if (ownerBuild) "src/owner/java" else "src/ownerstub/java"
+    sourceSets.getByName("main").java.srcDir(ownerSrc)
+    sourceSets.getByName("main").kotlin.srcDir(ownerSrc)
+    if (ownerBuild) sourceSets.maybeCreate("onestoreRelease").manifest.srcFile("src/owner/AndroidManifest.xml")
     productFlavors {
         create("play") {
             dimension = "store"

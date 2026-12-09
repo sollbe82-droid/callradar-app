@@ -883,13 +883,7 @@ private fun MoreHome(userId: String, onLogout: () -> Unit, onOpenDailySettlement
                 com.callradar.app.TermsListActivity.start(context)
             },
             // [2026-12-07 대표] 모임에서 PC 없이 시연하려고 — 대표 계정에만 보인다
-            if (com.callradar.app.BuildConfig.OWNER_AUTO_ACCEPT && com.callradar.app.UberReserveAlarm.isOwner(context)) MoreEntry("🤖", "공항 예약 자동 수락 켜기/끄기", "인천공항·영종행 우버 예약만 · 하루 3건 · 화면 잠금이 풀려 있어야 해요") {
-                val ap = context.getSharedPreferences("callradar_prefs", android.content.Context.MODE_PRIVATE)
-                val on = !ap.getBoolean("owner_auto_accept", false)
-                ap.edit().putBoolean("owner_auto_accept", on).apply()
-                android.widget.Toast.makeText(context, if (on) "🤖 공항 예약 자동 수락 켜짐" else "공항 예약 자동 수락 꺼짐", android.widget.Toast.LENGTH_LONG).show()
-            } else null,
-            if (com.callradar.app.UberReserveAlarm.isOwner(context)) MoreEntry("🔔", "예약 알람 시연", "장거리 예약 요청이 오면 이렇게 울려요 · 3초 뒤 우버가 열려요") { com.callradar.app.UberReserveAlarm.demo(context) } else null,
+            *com.callradar.app.Owner.menuItems(context).map { m -> MoreEntry(m.icon, m.title, m.sub) { m.action(context) } }.toTypedArray(),
             MoreEntry("🚪", "로그아웃", "", danger = true) { showLogoutConfirm = true },
             // [2026-08-28] 회원 탈퇴. 개인정보처리방침 제6조가 이미 "앱 내 더보기 > 회원 탈퇴"로
             //  열람·삭제·처리정지 권리를 행사할 수 있다고 고지하고 있었는데 정작 기능이 없었다.
