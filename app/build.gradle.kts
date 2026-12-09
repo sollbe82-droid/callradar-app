@@ -52,6 +52,8 @@ android {
     sourceSets.getByName("main").java.srcDir(ownerSrc)
     sourceSets.getByName("main").kotlin.srcDir(ownerSrc)
     if (ownerBuild) sourceSets.maybeCreate("onestoreRelease").manifest.srcFile("src/owner/AndroidManifest.xml")
+    // 개인 빌드만: 접근성 제스처 허용(우버 필터 버튼 좌표 탭). 스토어 빌드의 접근성 신고 범위는 그대로.
+    if (ownerBuild) sourceSets.maybeCreate("onestoreRelease").res.srcDir("src/owner/res")
     productFlavors {
         create("play") {
             dimension = "store"

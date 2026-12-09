@@ -30,6 +30,8 @@ object Owner {
                 return true
             }
             "com.callradar.app.TEST_UBER_OFFER" -> { UberReserveAlarm.test(ctx.applicationContext); return true }
+            // 필터 자동 맞춤 시험용: 알람이 방금 온 것처럼 3분 창만 연다(울리지도, 우버를 열지도 않는다)
+            "com.callradar.app.OWNER_NAV_TEST" -> { UberReserveAlarm.lastAlarmAt = System.currentTimeMillis(); navStep = 0; return true }
         }
         return false
     }
@@ -131,9 +133,16 @@ object Owner {
     private fun scanCards(svc: NaviIntentReceiver): List<Card> {
         val out = mutableListOf<Card>()
         val seen = HashSet<String>()
-        for (root in svc.collectRoots(UBER)) {
-            for (lab in ACCEPT_LABELS) for (btn in root.findAccessibilityNodeInfosByText(lab)) {
-                if (!isAcceptLabel(btn.text?.toString()) && !isAcceptLabel(btn.contentDescription?.toString())) continue
+        // [2026-12-09 실측] 새 화면의 '추가' 버튼은 content-desc 뿐이라 findAccessibilityNodeInfosByText 로 0장이 나왔다 → 트리를 직접 훑는다.
+        val btns = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
+        fun walk(n: android.view.accessibility.AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > 30) return
+            if (isAcceptLabel(n.text?.toString()) || isAcceptLabel(n.contentDescription?.toString())) btns += n
+            for (k in 0 until n.childCount) walk(n.getChild(k), d + 1)
+        }
+        for (root in svc.collectRoots(UBER)) walk(root, 0)
+        run {
+            for (btn in btns) {
                 var card: android.view.accessibility.AccessibilityNodeInfo? = btn.parent; var best = ""; var depth = 0
                 while (card != null && depth < 7) {
                     if (countAccept(card) > 1) break
@@ -158,22 +167,68 @@ object Owner {
      *  그래서 알람 직후 3분 동안만: 기회 탭이 아니면 기회 탭으로, 유형 창이 떠 있으면 '결과 보기'를 누른다.
      *  ▸ 대표가 우버 '기회 → 유형'에서 예약을 한 번 켜 두어야 한다(꺼져 있으면 AUTO_ACCEPT_MISS 에 남는다). */
     @Volatile private var navAt = 0L
-    private fun clickDesc(svc: NaviIntentReceiver, label: String): Boolean {
-        for (root in svc.collectRoots(UBER)) for (n in root.findAccessibilityNodeInfosByText(label)) {
-            val d = n.contentDescription?.toString()?.trim(); val t = n.text?.toString()?.trim()
-            if (d == label || t == label) { if (clickUp(n) || n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return true }
+    /* [2026-12-09 실측] 우버 Compose 버튼은 글자 없이 content-desc 만 있다 → findAccessibilityNodeInfosByText 가 못 찾을 때가 있다.
+     *  트리를 직접 훑어 text/desc 가 정확히 같은 노드를 찾고, ACTION_CLICK 이 안 먹으면 그 자리를 제스처로 탭한다. */
+    private fun findLabel(svc: NaviIntentReceiver, label: String): android.view.accessibility.AccessibilityNodeInfo? {
+        var hit: android.view.accessibility.AccessibilityNodeInfo? = null
+        fun walk(n: android.view.accessibility.AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > 30 || hit != null) return
+            if (n.contentDescription?.toString()?.trim() == label || n.text?.toString()?.trim() == label) { hit = n; return }
+            for (k in 0 until n.childCount) walk(n.getChild(k), d + 1)
         }
-        return false
+        for (r in svc.collectRoots(UBER)) { walk(r, 0); if (hit != null) break }
+        return hit
+    }
+    private fun clickDesc(svc: NaviIntentReceiver, label: String): Boolean {
+        val n = findLabel(svc, label) ?: return false
+        var c: android.view.accessibility.AccessibilityNodeInfo? = n; var d = 0
+        while (c != null && !c.isClickable && d < 6) { c = c.parent; d++ }
+        if (c?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true) return true
+        return tapNode(svc, n)
+    }
+
+    /* [2026-12-09 실측] 유형 창: '필터 지우기'를 누르면 즉시 전부 해제되고 창은 남는다. 그 뒤 첫 번째 칸(예약)을 누르고
+     *  '결과 보기' → 목록 상단에 '예약 / 승객 콜'. 선택지 3개는 글자 없는 CheckBox(예약·퀘스트·공항 순)라 위치 순서로 고른다.
+     *  이 순서는 이전 필터 상태와 무관하게 항상 '예약만'으로 맞춘다. */
+    @Volatile private var navStep = 0
+    private fun uberCheckBoxes(svc: NaviIntentReceiver): List<android.view.accessibility.AccessibilityNodeInfo> {
+        val out = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
+        fun walk(n: android.view.accessibility.AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > 25) return
+            if (n.className?.toString()?.endsWith("CheckBox") == true) out += n
+            for (i in 0 until n.childCount) walk(n.getChild(i), d + 1)
+        }
+        for (r in svc.collectRoots(UBER)) walk(r, 0)
+        val r = android.graphics.Rect()
+        return out.sortedWith(compareBy({ it.getBoundsInScreen(r); r.top / 40 }, { it.getBoundsInScreen(r); r.left }))
+    }
+    private fun tapNode(svc: NaviIntentReceiver, n: android.view.accessibility.AccessibilityNodeInfo): Boolean {
+        if (n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return true
+        val r = android.graphics.Rect(); n.getBoundsInScreen(r)
+        val path = android.graphics.Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
+        return try { svc.dispatchGesture(android.accessibilityservice.GestureDescription.Builder()
+            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 60)).build(), null, null) } catch (e: Exception) { false }
     }
     fun navToReservations(svc: NaviIntentReceiver, allText: String) {
         val p = svc.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
         if (!p.getBoolean("owner_auto_accept", false) || !UberReserveAlarm.isOwner(svc)) return
         val now = System.currentTimeMillis()
-        if (now - UberReserveAlarm.lastAlarmAt > 3 * 60_000L) return
-        if (now - navAt < 2_000L) return
+        if (now - UberReserveAlarm.lastAlarmAt > 3 * 60_000L) { navStep = 0; return }
+        if (now - navAt < 1_200L) return
+        val sheet = allText.contains("결과 보기") && allText.contains("필터 지우기")
         when {
-            allText.contains("결과 보기") && allText.contains("유형") -> if (clickDesc(svc, "결과 보기")) { navAt = now; svc.sendDebugLog("AUTO_NAV", "유형 창 → 결과 보기") }
-            allText.contains("이용 가능한 기회") -> {}   // 이미 목록 — 카드 판단은 tryOwnerAutoAccept
+            sheet -> {
+                val boxes = uberCheckBoxes(svc)
+                when (navStep) {
+                    0, 1 -> if (clickDesc(svc, "필터 지우기")) { navStep = 2; navAt = now; svc.sendDebugLog("AUTO_NAV", "유형 창 → 필터 지우기") }
+                    2 -> if (boxes.size >= 3 && tapNode(svc, boxes[0])) { navStep = 3; navAt = now; svc.sendDebugLog("AUTO_NAV", "유형 창 → 예약 선택 (칸 ${boxes.size}개)") }
+                         else if (boxes.size < 3) { svc.sendDebugLog("AUTO_NAV", "유형 창 칸 ${boxes.size}개 — 배치가 바뀜, 중단"); navStep = 9 }
+                    3 -> if (clickDesc(svc, "결과 보기")) { navStep = 4; navAt = now; svc.sendDebugLog("AUTO_NAV", "유형 창 → 결과 보기") }
+                }
+            }
+            // 필터 없는 목록에도 아래쪽에 '예약 · 승객 콜'이 있다(실측) → '필터 적용됨' 이 있고 퀘스트가 안 보여야 예약만 걸린 상태
+            allText.contains("필터 적용됨") && allText.contains("승객 콜") && !allText.contains("퀘스트") -> { navStep = 0 }
+            allText.contains("유형") && allText.contains("둘러보기") && navStep < 9 -> if (clickDesc(svc, "유형")) { navStep = 1; navAt = now; svc.sendDebugLog("AUTO_NAV", "기회 탭 → 유형 열기") }
             allText.contains("기회") && allText.contains("메시지함") -> if (clickDesc(svc, "기회")) { navAt = now; svc.sendDebugLog("AUTO_NAV", "기회 탭으로") }
         }
     }
