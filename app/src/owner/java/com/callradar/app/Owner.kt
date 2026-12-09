@@ -79,9 +79,9 @@ object Owner {
             val snap = allText.replace("\n", " / ").take(300)
             if (snap != autoAcceptLastAfter) { autoAcceptLastAfter = snap; svc.sendDebugLog("AUTO_ACCEPT_AFTER", snap) }
             if (allText.contains("예약") && !allText.contains("→")) {
-                for (root in svc.collectRoots(UBER)) for (lab in listOf("확인", "수락", "예약 수락", "추가", "예약 추가", "확정")) {
-                    root.findAccessibilityNodeInfosByText(lab).firstOrNull { it.text?.toString()?.trim() == lab }?.let {
-                        if (clickUp(it)) { svc.sendDebugLog("AUTO_ACCEPT_CONFIRM", lab); autoAcceptWatchUntil = 0L; return }
+                for (lab in listOf("확인", "수락", "예약 수락", "추가", "예약 추가", "확정")) {
+                    findLabel(svc, lab)?.let {
+                        if (press(svc, it)) { svc.sendDebugLog("AUTO_ACCEPT_CONFIRM", lab); autoAcceptWatchUntil = 0L; return }
                     }
                 }
             }
@@ -103,7 +103,7 @@ object Owner {
             if (allText.contains("예약")) logMiss(svc, allText, "카드${scanCards(svc).size}장·조건맞는카드없음")
             return
         }
-        if (clickUp(c.first)) {
+        if (press(svc, c.first)) {
             autoAcceptAt = now; autoAcceptWatchUntil = now + 8_000L; autoAcceptLastAfter = ""
             p.edit().putString("auto_accept_day", day)
                 .putInt("auto_accept_cnt", cnt + (if (air != null) 1 else 0))
@@ -181,10 +181,7 @@ object Owner {
     }
     private fun clickDesc(svc: NaviIntentReceiver, label: String): Boolean {
         val n = findLabel(svc, label) ?: return false
-        var c: android.view.accessibility.AccessibilityNodeInfo? = n; var d = 0
-        while (c != null && !c.isClickable && d < 6) { c = c.parent; d++ }
-        if (c?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true) return true
-        return tapNode(svc, n)
+        return press(svc, n)
     }
 
     /* [2026-12-09 실측] 유형 창: '필터 지우기'를 누르면 즉시 전부 해제되고 창은 남는다. 그 뒤 첫 번째 칸(예약)을 누르고
@@ -202,13 +199,21 @@ object Owner {
         val r = android.graphics.Rect()
         return out.sortedWith(compareBy({ it.getBoundsInScreen(r); r.top / 40 }, { it.getBoundsInScreen(r); r.left }))
     }
-    private fun tapNode(svc: NaviIntentReceiver, n: android.view.accessibility.AccessibilityNodeInfo): Boolean {
-        if (n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return true
+    /* [2026-12-09 실측] 우버 새 화면은 ACTION_CLICK 이 true 를 돌려줘도 실제로는 안 눌린다(유형 창이 안 열림).
+     *  → 그 버튼 자리를 손가락처럼 탭한다(개인 빌드만 제스처 권한이 있다). 실패하면 ACTION_CLICK 으로 물러선다. */
+    fun press(svc: NaviIntentReceiver, n: android.view.accessibility.AccessibilityNodeInfo): Boolean {
         val r = android.graphics.Rect(); n.getBoundsInScreen(r)
-        val path = android.graphics.Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
-        return try { svc.dispatchGesture(android.accessibilityservice.GestureDescription.Builder()
-            .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 60)).build(), null, null) } catch (e: Exception) { false }
+        if (r.width() > 0 && r.height() > 0) {
+            val path = android.graphics.Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
+            val ok = try { svc.dispatchGesture(android.accessibilityservice.GestureDescription.Builder()
+                .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0, 60)).build(), null, null) } catch (e: Exception) { false }
+            if (ok) return true
+        }
+        var c: android.view.accessibility.AccessibilityNodeInfo? = n; var d = 0
+        while (c != null && !c.isClickable && d < 6) { c = c.parent; d++ }
+        return c?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
     }
+    private fun tapNode(svc: NaviIntentReceiver, n: android.view.accessibility.AccessibilityNodeInfo): Boolean = press(svc, n)
     fun navToReservations(svc: NaviIntentReceiver, allText: String) {
         val p = svc.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
         if (!p.getBoolean("owner_auto_accept", false) || !UberReserveAlarm.isOwner(svc)) return
