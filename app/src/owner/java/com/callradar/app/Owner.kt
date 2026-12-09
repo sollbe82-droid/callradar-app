@@ -21,6 +21,8 @@ object Owner {
         try { checkAirportCard(svc, allText) } catch (e: Exception) {}
     }
     fun onUberClick(svc: NaviIntentReceiver, clickedText: String) {
+        // [2026-12-10] 내가(자동 이동이) 누른 게 아닌 클릭 = 기사가 직접 만지는 중 → 이번 알람의 자동 이동은 거기서 끝낸다.
+        if (navActive() && System.currentTimeMillis() - navAt > 1_500L) { navDone = true; svc.sendDebugLog("AUTO_NAV", "기사 조작 감지 — 자동 이동 중단") }
         if (clickedText.trim().startsWith("콜 수락")) try { trOnTap(svc) } catch (e: Exception) {}
     }
     fun testAction(ctx: Context, intent: Intent?): Boolean {
@@ -31,7 +33,7 @@ object Owner {
             }
             "com.callradar.app.TEST_UBER_OFFER" -> { UberReserveAlarm.test(ctx.applicationContext); return true }
             // 필터 자동 맞춤 시험용: 알람이 방금 온 것처럼 3분 창만 연다(울리지도, 우버를 열지도 않는다)
-            "com.callradar.app.OWNER_NAV_TEST" -> { UberReserveAlarm.lastAlarmAt = System.currentTimeMillis(); navStep = 0; return true }
+            "com.callradar.app.OWNER_NAV_TEST" -> { UberReserveAlarm.lastAlarmAt = System.currentTimeMillis(); UberReserveAlarm.navArmAt = UberReserveAlarm.lastAlarmAt; navStep = 0; return true }
         }
         return false
     }
@@ -188,6 +190,11 @@ object Owner {
      *  '결과 보기' → 목록 상단에 '예약 / 승객 콜'. 선택지 3개는 글자 없는 CheckBox(예약·퀘스트·공항 순)라 위치 순서로 고른다.
      *  이 순서는 이전 필터 상태와 무관하게 항상 '예약만'으로 맞춘다. */
     @Volatile private var navStep = 0
+    @Volatile private var navArmSeen = 0L
+    @Volatile private var navCount = 0
+    @Volatile private var navTabTries = 0
+    @Volatile private var navDone = false
+    private fun navActive() = System.currentTimeMillis() - UberReserveAlarm.navArmAt < 3 * 60_000L
     private fun uberCheckBoxes(svc: NaviIntentReceiver): List<android.view.accessibility.AccessibilityNodeInfo> {
         val out = mutableListOf<android.view.accessibility.AccessibilityNodeInfo>()
         fun walk(n: android.view.accessibility.AccessibilityNodeInfo?, d: Int) {
@@ -218,23 +225,31 @@ object Owner {
         val p = svc.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
         if (!p.getBoolean("owner_auto_accept", false) || !UberReserveAlarm.isOwner(svc)) return
         val now = System.currentTimeMillis()
-        if (now - UberReserveAlarm.lastAlarmAt > 3 * 60_000L) { navStep = 0; return }
+        /* ★ [2026-12-10 대표] "우버를 열면 기회 탭이 계속 눌린다."
+         *  원인 셋: ① 모든 예약 알림(단거리 포함)이 3분 창을 열었다 ② 하단 탭바엔 늘 '기회'가 보여서 이미 기회 탭에
+         *  있어도(상세·다른 화면) 1.2초마다 다시 눌렀다 ③ 횟수 제한도, 기사가 만지면 멈추는 장치도 없었다.
+         *  → 공항·장거리 후보 알림일 때만(navArmAt) · 알람당 누름 8번·기회 탭 2번까지 · 기사가 손대면 즉시 중단. */
+        if (UberReserveAlarm.navArmAt != navArmSeen) { navArmSeen = UberReserveAlarm.navArmAt; navStep = 0; navCount = 0; navTabTries = 0; navDone = false }
+        if (!navActive()) { navStep = 0; return }
+        if (navDone) return
         if (now - navAt < 1_200L) return
+        if (navCount >= 8) { navDone = true; svc.sendDebugLog("AUTO_NAV", "8번 눌러도 예약 목록에 못 감 — 중단"); return }
         val sheet = allText.contains("결과 보기") && allText.contains("필터 지우기")
         when {
             sheet -> {
                 val boxes = uberCheckBoxes(svc)
                 when (navStep) {
-                    0, 1 -> if (clickDesc(svc, "필터 지우기")) { navStep = 2; navAt = now; svc.sendDebugLog("AUTO_NAV", "유형 창 → 필터 지우기") }
-                    2 -> if (boxes.size >= 3 && tapNode(svc, boxes[0])) { navStep = 3; navAt = now; svc.sendDebugLog("AUTO_NAV", "유형 창 → 예약 선택 (칸 ${boxes.size}개)") }
+                    0, 1 -> if (clickDesc(svc, "필터 지우기")) { navStep = 2; navAt = now; navCount++; svc.sendDebugLog("AUTO_NAV", "유형 창 → 필터 지우기") }
+                    2 -> if (boxes.size >= 3 && tapNode(svc, boxes[0])) { navStep = 3; navAt = now; navCount++; svc.sendDebugLog("AUTO_NAV", "유형 창 → 예약 선택 (칸 ${boxes.size}개)") }
                          else if (boxes.size < 3) { svc.sendDebugLog("AUTO_NAV", "유형 창 칸 ${boxes.size}개 — 배치가 바뀜, 중단"); navStep = 9 }
-                    3 -> if (clickDesc(svc, "결과 보기")) { navStep = 4; navAt = now; svc.sendDebugLog("AUTO_NAV", "유형 창 → 결과 보기") }
+                    3 -> if (clickDesc(svc, "결과 보기")) { navStep = 4; navAt = now; navCount++; svc.sendDebugLog("AUTO_NAV", "유형 창 → 결과 보기") }
                 }
             }
             // 필터 없는 목록에도 아래쪽에 '예약 · 승객 콜'이 있다(실측) → '필터 적용됨' 이 있고 퀘스트가 안 보여야 예약만 걸린 상태
-            allText.contains("필터 적용됨") && allText.contains("승객 콜") && !allText.contains("퀘스트") -> { navStep = 0 }
-            allText.contains("유형") && allText.contains("둘러보기") && navStep < 9 -> if (clickDesc(svc, "유형")) { navStep = 1; navAt = now; svc.sendDebugLog("AUTO_NAV", "기회 탭 → 유형 열기") }
-            allText.contains("기회") && allText.contains("메시지함") -> if (clickDesc(svc, "기회")) { navAt = now; svc.sendDebugLog("AUTO_NAV", "기회 탭으로") }
+            allText.contains("필터 적용됨") && allText.contains("승객 콜") && !allText.contains("퀘스트") -> { navStep = 0; navDone = true }
+            allText.contains("유형") && allText.contains("둘러보기") && navStep < 9 -> if (clickDesc(svc, "유형")) { navStep = 1; navAt = now; navCount++; svc.sendDebugLog("AUTO_NAV", "기회 탭 → 유형 열기") }
+            // 이미 기회 탭(둘러보기)이거나 카드 상세(예약 요청)면 누르지 않는다. 탭 이동은 알람당 두 번까지.
+            allText.contains("기회") && allText.contains("메시지함") && !allText.contains("둘러보기") && !allText.contains("예약 요청") && navTabTries < 2 -> if (clickDesc(svc, "기회")) { navTabTries++; navAt = now; navCount++; svc.sendDebugLog("AUTO_NAV", "기회 탭으로") }
         }
     }
 

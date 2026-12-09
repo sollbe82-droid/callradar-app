@@ -42,6 +42,8 @@ object UberReserveAlarm {
     /* 장거리 예약 알림 직후 이 시각까지 접근성이 우버 예약 카드의 도착지를 본다. */
     @Volatile var airportCheckUntil = 0L
     @Volatile var lastAlarmAt = 0L
+    /** [2026-12-10] 자동 이동(기회 탭→예약 필터)을 켜는 시각. 모든 예약 알림이 아니라 공항·장거리 후보일 때만 켠다. */
+    @Volatile var navArmAt = 0L
     @Volatile var lastNotifKm = 0.0   // 마지막으로 예약 알람이 처리된 시각(못 찾은 카드 로그용)
     @Volatile private var lastCardKey = ""
 
@@ -91,13 +93,13 @@ object UberReserveAlarm {
         val lockNote = if (locked && Owner.ON) " — 잠금 풀면 자동 수락" else null
         when {
             airport -> {
-                airportCheckUntil = now + 120_000L
+                airportCheckUntil = now + 120_000L; navArmAt = now
                 ring(ctx, "✈️ 인천공항 예약 요청" + (lockNote ?: if (autoOn) " — 자동 수락 시도" else if (uberOnTop) " — 눌러서 예약 보기" else " — 지금 우버 열기"), body, !autoOn)
                 if (autoOn) wake(ctx)
                 if (!uberOnTop || autoOn) openUber(ctx, uberIntent)
             }
             km != null && km >= LONG_KM && (mins == null || mins >= LONG_MIN) -> {
-                airportCheckUntil = now + 120_000L
+                airportCheckUntil = now + 120_000L; navArmAt = now
                 val screenOn = try { (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive } catch (e: Exception) { true }
                 when {
                     uberOnTop -> {}                                   // 이미 우버 화면 — 접근성이 바로 읽는다

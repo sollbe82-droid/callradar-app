@@ -289,6 +289,8 @@ class NaviIntentReceiver : AccessibilityService() {
     }
 
     // [v3.1 추가] 디버그 로그 서버 전송
+    private var lastMultiWinKey = ""
+    private var lastMultiWinAt = 0L
     internal fun sendDebugLog(event: String, detail: String) {
         Thread {
             try {
@@ -771,7 +773,10 @@ class NaviIntentReceiver : AccessibilityService() {
             }
             roots.forEach { traverse(it) }
             // 창이 둘 이상 잡힌 순간이 바로 예전에 놓치던 순간이다. 얼마나 자주인지 보려고 남긴다.
-            if (roots.size > 1) sendDebugLog("MULTI_WINDOW", "$pkg | 창 ${roots.size}개 | 줄 ${lines.size}")
+            // [2026-12-10] 화면 이벤트마다 찍혀 태블릿 분할화면 기사 한 명이 하루 9,236건을 보냈다 → 앱·창수별 1분에 1번만.
+            if (roots.size > 1) { val mwKey = "$pkg|${roots.size}"; val now = System.currentTimeMillis()
+                if (mwKey != lastMultiWinKey || now - lastMultiWinAt > 60_000L) { lastMultiWinKey = mwKey; lastMultiWinAt = now
+                    sendDebugLog("MULTI_WINDOW", "$pkg | 창 ${roots.size}개 | 줄 ${lines.size}") } }
             val allText = lines.joinToString("\n")
             if (pkg == UBER) try { Owner.onUberScreen(this, allText) } catch (e: Exception) {}
             com.callradar.app.HomewardAlert.noteScreen(allText)   // [2026-12-03] 귀로 팝업이 결제 화면을 덮지 않게
