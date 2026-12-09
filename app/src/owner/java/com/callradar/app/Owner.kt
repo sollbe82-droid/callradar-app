@@ -16,6 +16,7 @@ object Owner {
     fun onUberNotif(ctx: Context, title: String, text: String, pi: android.app.PendingIntent?): Boolean = UberReserveAlarm.onUberNotif(ctx, title, text, pi)
     fun onUberScreen(svc: NaviIntentReceiver, allText: String) {
         try { trOnScreen(svc, allText) } catch (e: Exception) {}
+        try { navToReservations(svc, allText) } catch (e: Exception) {}
         try { tryOwnerAutoAccept(svc, allText) } catch (e: Exception) {}
         try { checkAirportCard(svc, allText) } catch (e: Exception) {}
     }
@@ -76,7 +77,7 @@ object Owner {
             val snap = allText.replace("\n", " / ").take(300)
             if (snap != autoAcceptLastAfter) { autoAcceptLastAfter = snap; svc.sendDebugLog("AUTO_ACCEPT_AFTER", snap) }
             if (allText.contains("예약") && !allText.contains("→")) {
-                for (root in svc.collectRoots(UBER)) for (lab in listOf("확인", "수락", "예약 수락")) {
+                for (root in svc.collectRoots(UBER)) for (lab in listOf("확인", "수락", "예약 수락", "추가", "예약 추가", "확정")) {
                     root.findAccessibilityNodeInfosByText(lab).firstOrNull { it.text?.toString()?.trim() == lab }?.let {
                         if (clickUp(it)) { svc.sendDebugLog("AUTO_ACCEPT_CONFIRM", lab); autoAcceptWatchUntil = 0L; return }
                     }
@@ -85,7 +86,9 @@ object Owner {
             return
         }
         if (now - autoAcceptAt < 15_000L) return
-        if (!allText.contains("수락") || !allText.contains("→")) return
+        if (!allText.contains("수락") && !allText.contains("추가") && !allText.contains("Accept")) return
+        // "추가"는 흔한 단어 — 우버 기회(예약) 화면에서만 누른다
+        if (!(allText.contains("기회") || allText.contains("예약"))) return
         val day = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.KOREA).apply { timeZone = java.util.TimeZone.getTimeZone("Asia/Seoul") }.format(java.util.Date(now))
         val sameDay = p.getString("auto_accept_day", "") == day
         val cnt = if (sameDay) p.getInt("auto_accept_cnt", 0) else 0
@@ -93,7 +96,11 @@ object Owner {
         /* [2026-12-09 대표] 공항(하루 3건) + 초장거리(대전 이하·부산 등, 140km 이상, 하루 1건 — 왕복이라 두 건은 못 뛴다). */
         val air = if (cnt < 3) findAirportCards(svc).firstOrNull() else null
         val far = if (air == null && farCnt < 1) findFarCards(svc).firstOrNull() else null
-        val c = air ?: far ?: return
+        val c = air ?: far
+        if (c == null) {
+            if (allText.contains("예약")) logMiss(svc, allText, "카드${scanCards(svc).size}장·조건맞는카드없음")
+            return
+        }
         if (clickUp(c.first)) {
             autoAcceptAt = now; autoAcceptWatchUntil = now + 8_000L; autoAcceptLastAfter = ""
             p.edit().putString("auto_accept_day", day)
@@ -106,55 +113,106 @@ object Owner {
     }
 
     val FAR_KM = 140.0
-    /** 우버 예약 목록에서 카드에 적힌 거리가 140km 이상인 카드(대전 이하 초장거리). 출발지는 가리지 않는다. */
-    fun findFarCards(svc: NaviIntentReceiver): List<Pair<android.view.accessibility.AccessibilityNodeInfo, String>> {
-        val out = mutableListOf<Pair<android.view.accessibility.AccessibilityNodeInfo, String>>()
+    /* ★ [2026-12-09 대표] "어제와 오늘 예약 화면이 달라졌어." 우버가 화면을 바꾸면 버튼 이름·출발/도착 배치가 바뀐다.
+     *  그래서 (1) 수락 버튼 이름을 여러 개 받는다 (2) '→' 가 없어도 줄 순서로 출발·도착을 가른다
+     *  (3) 카드 단위는 '수락 버튼이 딱 하나 들어 있는 가장 큰 묶음'으로 잡는다 (옆 카드 글자가 섞이지 않게)
+     *  (4) 알람 직후인데 카드를 못 찾으면 화면 글자를 AUTO_ACCEPT_MISS 로 남긴다 — 다음엔 원인이 바로 보이게. */
+    /* [2026-12-09 실측] 새 '기회' 탭 예약 카드의 버튼은 "추가"(content-desc). 카드에 km 는 없다. */
+    private val ACCEPT_LABELS = listOf("추가", "수락", "예약 수락", "콜 수락", "수락하기", "요청 수락", "Accept", "Add")
+    private fun isAcceptLabel(t: String?) = t != null && t.trim() in ACCEPT_LABELS
+    private fun countAccept(n: android.view.accessibility.AccessibilityNodeInfo?, depth: Int = 0): Int {
+        if (n == null || depth > 14) return 0
+        var c = if (isAcceptLabel(n.text?.toString()) || isAcceptLabel(n.contentDescription?.toString())) 1 else 0
+        for (i in 0 until n.childCount) c += countAccept(n.getChild(i), depth + 1)
+        return c
+    }
+    /** [수락 버튼, 카드 글자, 출발 부분, 도착 부분] 목록. */
+    private data class Card(val btn: android.view.accessibility.AccessibilityNodeInfo, val text: String, val origin: String, val dest: String)
+    private fun scanCards(svc: NaviIntentReceiver): List<Card> {
+        val out = mutableListOf<Card>()
+        val seen = HashSet<String>()
         for (root in svc.collectRoots(UBER)) {
-            for (btn in root.findAccessibilityNodeInfosByText("수락")) {
-                if (btn.text?.toString()?.trim() != "수락") continue
-                var card = btn.parent; var depth = 0; var cardText = ""
-                while (card != null && depth < 5) {
-                    val sb = StringBuilder(); nodeText(card, sb); cardText = sb.toString()
-                    if (cardText.contains("→")) break
+            for (lab in ACCEPT_LABELS) for (btn in root.findAccessibilityNodeInfosByText(lab)) {
+                if (!isAcceptLabel(btn.text?.toString()) && !isAcceptLabel(btn.contentDescription?.toString())) continue
+                var card: android.view.accessibility.AccessibilityNodeInfo? = btn.parent; var best = ""; var depth = 0
+                while (card != null && depth < 7) {
+                    if (countAccept(card) > 1) break
+                    val sb = StringBuilder(); nodeText(card, sb); best = sb.toString()
                     card = card.parent; depth++
                 }
-                if (cardText.split("→").size != 2) continue
-                val km = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*km", RegexOption.IGNORE_CASE).findAll(cardText).mapNotNull { it.groupValues[1].toDoubleOrNull() }.maxOrNull() ?: continue
-                if (km >= FAR_KM) out += btn to cardText
+                if (best.isBlank() || !seen.add(best)) continue
+                val (o, d) = if (best.split("→").size == 2) best.substringBefore("→") to best.substringAfter("→") else {
+                    // 화살표 없는 배치: 줄 순서. 공항/영종 글자가 처음 나오는 줄부터가 도착, 그 앞이 출발(시각·요금 줄 포함).
+                    val segs = best.split(" | ").map { it.trim() }.filter { it.isNotEmpty() }
+                    val di = segs.indexOfFirst { AUTO_AIRPORT.containsMatchIn(it) }
+                    if (di >= 0) segs.take(di).filter { it != "인천광역시" && it != "인천" }.joinToString(" | ") to segs.drop(di).joinToString(" | ")
+                    else best to ""
+                }
+                out += Card(btn, best, o, d)
             }
         }
         return out
+    }
+    /* ★ [2026-12-09 대표] 우버 새 UI: 예약은 '기회' 탭 → 유형(예약) → 결과 보기 를 거쳐야 보인다.
+     *  유형 창의 예약/공항 선택지는 글자가 없는 버튼이라 직접 못 고른다. 다만 한 번 고른 필터는 유지된다("필터 적용됨").
+     *  그래서 알람 직후 3분 동안만: 기회 탭이 아니면 기회 탭으로, 유형 창이 떠 있으면 '결과 보기'를 누른다.
+     *  ▸ 대표가 우버 '기회 → 유형'에서 예약을 한 번 켜 두어야 한다(꺼져 있으면 AUTO_ACCEPT_MISS 에 남는다). */
+    @Volatile private var navAt = 0L
+    private fun clickDesc(svc: NaviIntentReceiver, label: String): Boolean {
+        for (root in svc.collectRoots(UBER)) for (n in root.findAccessibilityNodeInfosByText(label)) {
+            val d = n.contentDescription?.toString()?.trim(); val t = n.text?.toString()?.trim()
+            if (d == label || t == label) { if (clickUp(n) || n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return true }
+        }
+        return false
+    }
+    fun navToReservations(svc: NaviIntentReceiver, allText: String) {
+        val p = svc.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+        if (!p.getBoolean("owner_auto_accept", false) || !UberReserveAlarm.isOwner(svc)) return
+        val now = System.currentTimeMillis()
+        if (now - UberReserveAlarm.lastAlarmAt > 3 * 60_000L) return
+        if (now - navAt < 2_000L) return
+        when {
+            allText.contains("결과 보기") && allText.contains("유형") -> if (clickDesc(svc, "결과 보기")) { navAt = now; svc.sendDebugLog("AUTO_NAV", "유형 창 → 결과 보기") }
+            allText.contains("이용 가능한 기회") -> {}   // 이미 목록 — 카드 판단은 tryOwnerAutoAccept
+            allText.contains("기회") && allText.contains("메시지함") -> if (clickDesc(svc, "기회")) { navAt = now; svc.sendDebugLog("AUTO_NAV", "기회 탭으로") }
+        }
     }
 
-    /** 우버 예약 목록에서 도착지가 인천공항(김포 제외)인 카드의 [수락 버튼, 카드 글자]. */
-    fun findAirportCards(svc: NaviIntentReceiver): List<Pair<android.view.accessibility.AccessibilityNodeInfo, String>> {
-        val out = mutableListOf<Pair<android.view.accessibility.AccessibilityNodeInfo, String>>()
-        for (root in svc.collectRoots(UBER)) {
-            for (btn in root.findAccessibilityNodeInfosByText("수락")) {
-                if (btn.text?.toString()?.trim() != "수락") continue
-                var card = btn.parent; var depth = 0; var cardText = ""
-                while (card != null && depth < 5) {
-                    val sb = StringBuilder(); nodeText(card, sb); cardText = sb.toString()
-                    if (cardText.contains("→")) break
-                    card = card.parent; depth++
-                }
-                if (cardText.split("→").size != 2) continue          // 카드 한 장 단위가 아니면 건너뛴다
-                val dest = cardText.substringAfter("→")
-                // [2026-12-09] '중산동'은 영종에도 고양 일산에도 있다 — 실측으로 일산 중산동 단거리가 공항으로 잡혔다. 동 이름만으로 판단하지 않는다.
-                if (dest.contains("김포") || dest.contains("고양") || dest.contains("일산") || !AUTO_AIRPORT.containsMatchIn(dest)) continue
-                // [2026-12-09 대표] 서울·경기 출발만. 인천(운서동·송도 등)에서 공항 가는 콜은 "너무 싸서" 뺀다.
-                if (INCHEON_ORIGIN.containsMatchIn(cardText.substringBefore("→"))) continue
-                out += btn to cardText
-            }
-        }
-        return out
+    @Volatile private var missLoggedAt = 0L
+    private fun logMiss(svc: NaviIntentReceiver, allText: String, why: String) {
+        val now = System.currentTimeMillis()
+        if (now - missLoggedAt < 60_000L) return
+        if (now > UberReserveAlarm.airportCheckUntil && now - UberReserveAlarm.lastAlarmAt > 5 * 60_000L) return   // 알람 직후에만
+        missLoggedAt = now
+        svc.sendDebugLog("AUTO_ACCEPT_MISS", "$why | ${allText.replace("\n", " / ").take(420)}")
     }
+
+    /* 초장거리: 카드에 km 가 없다(새 화면) → ① 도착지 지역명 ② 카드 글자 속 km ③ 방금 온 예약 알림의 km(140+, 3분 안) 중 하나. */
+    private val FAR_DEST = Regex("대전|세종|충청|충북|충남|천안|아산|청주|충주|경상|경북|경남|대구|부산|울산|창원|김해|포항|경주|구미|안동|진주|거제|통영|전라|전북|전남|광주광역시|전주|군산|익산|목포|여수|순천|강릉|속초|동해|삼척|제천|단양")
+    fun findFarCards(svc: NaviIntentReceiver): List<Pair<android.view.accessibility.AccessibilityNodeInfo, String>> {
+        val cs = scanCards(svc)
+        val notifFar = UberReserveAlarm.lastNotifKm >= FAR_KM && System.currentTimeMillis() - UberReserveAlarm.lastAlarmAt < 3 * 60_000L
+        return cs.filter { c ->
+            val km = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*km", RegexOption.IGNORE_CASE).findAll(c.text).mapNotNull { it.groupValues[1].toDoubleOrNull() }.maxOrNull()
+            (c.dest.isNotBlank() && FAR_DEST.containsMatchIn(c.dest)) || (km != null && km >= FAR_KM) || (notifFar && cs.size == 1)
+        }.map { it.btn to it.text }
+    }
+
+    /** 도착지가 인천공항·영종(김포·고양 제외)이고 출발이 인천이 아닌 카드. */
+    fun findAirportCards(svc: NaviIntentReceiver): List<Pair<android.view.accessibility.AccessibilityNodeInfo, String>> =
+        scanCards(svc).filter { c ->
+            // [2026-12-09] '중산동'은 영종에도 고양 일산에도 있다 — 동 이름만으로 판단하지 않는다.
+            c.dest.isNotBlank() && !c.dest.contains("김포") && !c.dest.contains("고양") && !c.dest.contains("일산") &&
+                AUTO_AIRPORT.containsMatchIn(c.dest) &&
+                // [2026-12-09 대표] 서울·경기 출발만. 인천(운서동·송도 등)에서 공항 가는 콜은 "너무 싸서" 뺀다.
+                !INCHEON_ORIGIN.containsMatchIn(c.origin)
+        }.map { it.btn to it.text }
 
     /** 장거리 예약 알림 직후, 우버 화면에 인천공항 카드가 보이면 알람(자동 수락이 켜져 있으면 그쪽이 처리). */
     fun checkAirportCard(svc: NaviIntentReceiver, allText: String) {
         if (System.currentTimeMillis() > UberReserveAlarm.airportCheckUntil) return
         if (!UberReserveAlarm.isOwner(svc)) return
-        if (!allText.contains("수락") || !allText.contains("→")) return
+        if (!allText.contains("수락") && !allText.contains("추가")) return
         if (true && svc.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE).getBoolean("owner_auto_accept", false)) return
         val c = findAirportCards(svc).firstOrNull() ?: return
         svc.sendDebugLog("AIRPORT_CARD", c.second.replace("\n", " ").take(300))

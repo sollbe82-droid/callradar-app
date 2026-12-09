@@ -41,6 +41,8 @@ object UberReserveAlarm {
     @Volatile private var lastAt = 0L
     /* 장거리 예약 알림 직후 이 시각까지 접근성이 우버 예약 카드의 도착지를 본다. */
     @Volatile var airportCheckUntil = 0L
+    @Volatile var lastAlarmAt = 0L
+    @Volatile var lastNotifKm = 0.0   // 마지막으로 예약 알람이 처리된 시각(못 찾은 카드 로그용)
     @Volatile private var lastCardKey = ""
 
     /** 접근성이 우버 예약 목록에서 인천공항행 카드를 찾았을 때. 같은 카드는 한 번만 울린다. */
@@ -65,7 +67,7 @@ object UberReserveAlarm {
         val key = full.take(120)
         val now = System.currentTimeMillis()
         if (key == lastKey && now - lastAt < 60_000L) return true      // 같은 알림 재게시는 한 번만
-        lastKey = key; lastAt = now
+        lastKey = key; lastAt = now; lastAlarmAt = now
         /* [2026-12-08 대표] "장거리 알람 다 할 필요 없어. 인천공항만."
          *  우버 예약 요청 알림엔 도착지가 없고 거리(km)만 있다. 그래서 두 단계로 가른다.
          *   ① 알림 글자에 인천공항이 보이면 → 바로 알람(김포는 제외).
@@ -76,6 +78,7 @@ object UberReserveAlarm {
         val airport = !full.contains("김포") && !full.contains("GMP", true) &&
             Regex("인천공항|인천국제공항|ICN|Incheon|영종", RegexOption.IGNORE_CASE).containsMatchIn(full)
         val km = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*km", RegexOption.IGNORE_CASE).find(full)?.groupValues?.get(1)?.toDoubleOrNull()
+        lastNotifKm = km ?: 0.0
         val mins = Regex("([0-9]{2,3})\\s*분").find(full)?.groupValues?.get(1)?.toIntOrNull()
         val body = listOf(title, text).filter { it.isNotBlank() }.joinToString(" · ")
         lastUberPi = uberIntent
