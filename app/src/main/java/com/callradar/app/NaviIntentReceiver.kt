@@ -1146,12 +1146,25 @@ class NaviIntentReceiver : AccessibilityService() {
             }
             if (recentFinalTripId > 0 && System.currentTimeMillis() - recentFinalAt < 300000L) {   // [우버0원] 복구창 300초 — 이 블록은 '수정결제 재확인' 용이다(홈 긁기는 v100에서 제거)
                 val hasFinal = allText.contains("입력하신 요금이 맞습니까") || allText.contains("자동결제 완료") || allText.contains("결제요청")
-                val finFare = extractFare(lines, pkg)
+                var finFare = extractFare(lines, pkg)
+                /* ★ [2026-12-10 대표 영상] 티머니 업데이트: 도착완료 → '미터기 요금 / 통행요금 / 추가요금' 입력 →
+                 *  "입력하신 요금이 맞습니까? 65,000원 · 미터기 61,800 · 통행 3,200 · 추가 0".
+                 *  합계(65,000)만 읽어 #91546 이 요금 65,000·통행료 0 으로 저장됐다 → 통행료가 매출에 섞였다.
+                 *  확인창의 금액을 순서대로 읽어 '합계 = 미터 + 통행 (+ 추가)' 가 맞을 때만 나눈다(우버 확인창도 같은 순서). */
+                var fixToll = 0
+                if (allText.contains("입력하신 요금이 맞습니까")) confirmBreakdown(allText)?.let { (meter, toll, extra) ->
+                    finFare = meter + extra; fixToll = toll
+                }
                 if (hasFinal && finFare > 0 && finFare != recentFinalFare) {
                     val tid = recentFinalTripId; recentFinalFare = finFare
                     Log.d(TAG, "💱 수정결제 감지: #$tid 요금 갱신 → ${finFare}원")
-                    sendDebugLog("FARE_FIX", "#$tid | ${finFare}원 (수정결제)")
+                    sendDebugLog("FARE_FIX", "#$tid | ${finFare}원 (수정결제)" + if (fixToll > 0) " · 통행료 ${fixToll}원 분리" else "")
                     updateTripFare(tid, finFare)
+                }
+                if (hasFinal && fixToll > 0 && recentFinalTripId != lastTollTripId) {
+                    lastTollTripId = recentFinalTripId
+                    sendDebugLog("TOLL", "#$recentFinalTripId | ${fixToll}원 (요금 확인창)")
+                    putTripToll(recentFinalTripId, fixToll)
                 }
                 /* [v100 제거] '우버 홈 마지막 운행 ₩X' 복구 경로를 없앴다.
                  *
@@ -2260,6 +2273,15 @@ class NaviIntentReceiver : AccessibilityService() {
     // 우버 실제 화면(2026-08 확인): 통행료가 없으면 "해당 경로에는 통행료가 발생하지 않았습니다"라고 뜬다.
     //  라벨이 있다고 금액이 있는 게 아니므로, 부정문이면 먼저 걸러낸다.
     private val TOLL_NONE = Regex("통행료가?\\s*(?:발생하지\\s*않|없|미발생)")
+
+    /** "입력하신 요금이 맞습니까?" 확인창의 [미터, 통행, 추가]. 합계가 맞지 않으면 null — 틀린 숫자를 넣느니 안 넣는다. */
+    private fun confirmBreakdown(allText: String): Triple<Int, Int, Int>? {
+        val i = allText.indexOf("입력하신 요금이 맞습니까"); if (i < 0) return null
+        val nums = Regex("([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\\s*원").findAll(allText.substring(i)).mapNotNull { it.groupValues[1].replace(",", "").toIntOrNull() }.take(4).toList()
+        if (nums.size >= 4 && nums[0] > 0 && nums[1] + nums[2] + nums[3] == nums[0]) return Triple(nums[1], nums[2], nums[3])
+        if (nums.size >= 3 && nums[0] > 0 && nums[1] + nums[2] == nums[0]) return Triple(nums[1], nums[2], 0)
+        return null
+    }
 
     private fun extractToll(allText: String): Int {
         if (TOLL_NONE.containsMatchIn(allText)) return 0
