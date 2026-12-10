@@ -681,7 +681,7 @@ class FloatingTripService : Service() {
              *    접근성이 꺼졌으면 자동 트립도 없으므로 실제로는 부딪히지 않지만 순서로 못 박아 둔다. */
             if (com.callradar.app.NaviIntentReceiver.activeTripId <= 0 &&
                 p0.getBoolean("auto_record_on", false) && !com.callradar.app.AccessibilityState.isOn(this)) {
-                toast("자동기록이 꺼져 있어요 · 접근성을 켜주세요")
+                toast(if (AdvProtect.isOn(this)) "고급 보호 모드 때문에 자동기록이 막혀 있어요 · 버튼으로 기록하세요" else "자동기록이 꺼져 있어요 · 접근성을 켜주세요")
                 try {
                     startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

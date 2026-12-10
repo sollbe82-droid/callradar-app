@@ -27,6 +27,8 @@
 
     <!-- 부팅 시 자동 시작 -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- [2026-12-10] 안드로이드 16+ 고급 보호 모드 감지. 켜져 있으면 접근성(자동기록)이 OS 에서 막혀서, 켜라고 할 게 아니라 이유를 알려줘야 한다 -->
+    <uses-permission android:name="android.permission.QUERY_ADVANCED_PROTECTION_MODE" />
 
 
     <application

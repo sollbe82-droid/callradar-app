@@ -591,7 +591,7 @@ fun SimpleHomeScreen(
     LaunchedEffect(permTickHome) {
         // [2026-11-29] 첫 실행 화면이 떠 있는 동안에는 겹쳐 띄우지 않는다(기본홈과 같은 이유).
         if (!prefs.getBoolean("first_run_setup_done", false)) return@LaunchedEffect
-        if (com.callradar.app.AccessibilityState.isBroken(context)) showAutoSetup = true
+        if (com.callradar.app.AccessibilityState.isBroken(context)) { if (!com.callradar.app.AdvProtect.explainIfBlocked(context)) showAutoSetup = true }
     }
     val showNotif = Config.NOTIF_CAPTURE_ENABLED && prefs.getBoolean("card_notif", true)
     var capOn by remember(permTickHome) { mutableStateOf(prefs.getBoolean("notif_capture_on", false) && isNotifAccessGranted()) }

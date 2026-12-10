@@ -1805,7 +1805,7 @@ fun HomeScreen(nickname: String, userId: String, refreshKey: Int, onLogout: () -
                     val firstRunPending = !prefs.getBoolean("first_run_setup_done", false)
                     if (showAuto && !firstRunPending) {
                         val accNow = (android.provider.Settings.Secure.getString(context.contentResolver, "enabled_accessibility_services") ?: "").contains("com.callradar.app/com.callradar.app.NaviIntentReceiver")
-                        if (autoRec && !accNow) showAutoSetup = true
+                        if (autoRec && !accNow) { if (!com.callradar.app.AdvProtect.explainIfBlocked(context)) showAutoSetup = true }
                     }
                 }
                 val showNotif = Config.NOTIF_CAPTURE_ENABLED && prefs.getBoolean("card_notif", true)

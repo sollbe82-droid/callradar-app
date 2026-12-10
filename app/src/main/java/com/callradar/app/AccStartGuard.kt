@@ -25,6 +25,7 @@ object AccStartGuard {
             val allowed = BuildConfig.FLAVOR == "play" ||
                 p.getBoolean("is_admin", false) || p.getBoolean("acct_entitled", false) || p.getBoolean("auto_free_open", false)
             if (!allowed) return
+            if (AdvProtect.explainIfBlocked(ctx)) return   // [2026-12-10] 켤 수 없는 상태 — 켜라고 하지 않는다
             val day = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.KOREA)
                 .apply { timeZone = java.util.TimeZone.getTimeZone("Asia/Seoul") }.format(java.util.Date())
             if (p.getString("acc_start_asked", "") == day) return
