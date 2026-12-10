@@ -580,6 +580,7 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                     Button(onClick = {
                         if (manualDest.isNotBlank() || (manualFare.toIntOrNull() ?: 0) > 0) { scope.launch {
                             // [유실 방지] 저장 성공(2xx) 확인 후에만 다이얼로그 닫고 필드 비움. 실패 시 다이얼로그 유지 + 안내(운행은 오프라인 큐가 없어 재입력 필요).
+                            var savedBiz: String? = null   // [2026-12-10] 서버가 실제로 넣은 영업일 — 저장 뒤 그 날짜 목록을 연다
                             val ok = withContext(Dispatchers.IO) { try {
                                 val json = JSONObject().apply { put("user_id", userId); put("platform", if (isReportMode) "콜제보" else manualPlatform); put("originName", manualOrigin); put("destName", manualDest.ifBlank { "미정" }); put("fare", manualFare.toIntOrNull() ?: 0); put("tip", manualTip.toIntOrNull() ?: 0); put("promo", manualPromo.toIntOrNull() ?: 0); put("promo_type", manualPromoType); put("payment_type", if (isReportMode) "report" else manualPaymentType); put("source", if (isReportMode) "report" else "manual")
                                     /* ★★ [2026-11-22] 기사가 고른 날짜를 business_date 로 **그대로 보낸다.**
@@ -590,10 +591,15 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                                     run { val nowCal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Seoul")); val h = (if (manualHour.isNotEmpty()) manualHour else nowCal.get(Calendar.HOUR_OF_DAY).toString()).padStart(2, '0'); val m = (if (manualMinute.isNotEmpty()) manualMinute else nowCal.get(Calendar.MINUTE).toString()).padStart(2, '0'); val fullSdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.getDefault()); fullSdf.timeZone = TimeZone.getTimeZone("Asia/Seoul"); val kstDate = fullSdf.parse("${manualDate}T${h}:${m}:00"); val utcSdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.getDefault()); utcSdf.timeZone = TimeZone.getTimeZone("UTC"); put("started_at", utcSdf.format(kstDate!!)) }
                                 }
                                 val conn = (URL("$SERVER_URL/api/trips/manual").openConnection().apply { com.callradar.app.Auth.tok?.let { _t -> if (_t.isNotBlank()) setRequestProperty("Authorization", "Bearer $_t") } } as HttpURLConnection).apply { requestMethod = "POST"; setRequestProperty("Content-Type", "application/json; charset=utf-8"); doOutput = true; connectTimeout = 8000; readTimeout = 15000 }; conn.outputStream.use { it.write(json.toString().toByteArray(Charsets.UTF_8)); it.flush() }
-                                conn.responseCode in 200..299
+                                val okCode = conn.responseCode in 200..299
+                                if (okCode) savedBiz = try { JSONObject(conn.inputStream.bufferedReader().readText()).optString("business_date", "").take(10).takeIf { Regex("\\d{4}-\\d{2}-\\d{2}").matches(it) } } catch (e: Exception) { null }
+                                okCode
                             } catch (e: Exception) { false } }
                             if (ok) {
-                                com.callradar.app.Telemetry.log(teleCtx, "save_trip", "records", ok = true, meta = if (isReportMode) "report" else manualPlatform); showManualDialog = false; val savedDate = manualDate; val savedHour = manualHour; manualOrigin = ""; manualDest = ""; manualFare = ""; manualTip = ""; manualPromo = ""; manualHour = ""; manualMinute = ""; manualPaymentType = "card"; if (!isReportMode) { val effH = if (savedHour.isNotEmpty()) (savedHour.toIntOrNull() ?: 0) else Calendar.getInstance(TimeZone.getTimeZone("Asia/Seoul")).get(Calendar.HOUR_OF_DAY); val sdfB = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA); sdfB.timeZone = TimeZone.getTimeZone("Asia/Seoul"); val bizCal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Seoul")); bizCal.time = sdfB.parse(savedDate)!!; if (effH < dayStartHour) bizCal.add(Calendar.DAY_OF_MONTH, -1); val bizDate = sdfB.format(bizCal.time); if (bizDate == todayStr) { dateFilter = "오늘"; customDate = "" } else { customDate = bizDate; dateFilter = "날짜선택" } }; loadData()
+                                com.callradar.app.Telemetry.log(teleCtx, "save_trip", "records", ok = true, meta = if (isReportMode) "report" else manualPlatform); showManualDialog = false; val savedDate = manualDate; val savedHour = manualHour; manualOrigin = ""; manualDest = ""; manualFare = ""; manualTip = ""; manualPromo = ""; manualHour = ""; manualMinute = ""; manualPaymentType = "card"; if (!isReportMode) { val effH = if (savedHour.isNotEmpty()) (savedHour.toIntOrNull() ?: 0) else Calendar.getInstance(TimeZone.getTimeZone("Asia/Seoul")).get(Calendar.HOUR_OF_DAY); val sdfB = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA); sdfB.timeZone = TimeZone.getTimeZone("Asia/Seoul"); val bizCal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Seoul")); bizCal.time = sdfB.parse(savedDate)!!; if (effH < dayStartHour) bizCal.add(Calendar.DAY_OF_MONTH, -1); /* ★ [2026-12-10 유저1185] 저장 뒤 앱이 영업일을 **다시 계산**해 그 날짜 목록을 열었다. 서버가 넣은 영업일과
+                                 *  어긋나면(새벽 입력·근무 세션이 자정을 넘김) 방금 넣은 운행이 없는 날짜가 열려 "저장이 안 된다"로 보였고,
+                                 *  기사가 다시 넣어 2중 기록이 됐다. → 서버가 돌려준 영업일을 그대로 연다. 없을 때만 예전 계산. */
+                                val bizDate = savedBiz ?: sdfB.format(bizCal.time); val todayBiz = sdfB.format(Calendar.getInstance(TimeZone.getTimeZone("Asia/Seoul")).apply { add(Calendar.HOUR_OF_DAY, -dayStartHour) }.time); if (bizDate == todayBiz) { dateFilter = "오늘"; customDate = "" } else { customDate = bizDate; dateFilter = "날짜선택" } }; if (!isReportMode) android.widget.Toast.makeText(teleCtx, "저장했어요 · ${customDate.ifBlank { "오늘" }} 기록에 들어갔어요", android.widget.Toast.LENGTH_SHORT).show(); loadData()
                             } else {
                                 com.callradar.app.Telemetry.log(teleCtx, "save_trip", "records", ok = false); android.widget.Toast.makeText(teleCtx, "저장 실패 · 네트워크 확인 후 다시 시도해 주세요", android.widget.Toast.LENGTH_SHORT).show()
                             }
@@ -647,7 +653,9 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                 // [유저제보] '전기' 추가. 홈에는 🔌전기 버튼이 있는데 수동 입력 카테고리엔 없어서
                 //  전기차 기사가 충전량(kWh)을 넣을 데가 없었다. 앞뒤가 안 맞던 것.
                 //  칩이 6개라 한 줄에 안 들어간다 → FlowRow 로 자동 줄바꿈(가로 스크롤은 숨은 칩이 생겨 안 좋다).
-                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { listOf("LPG", "전기", "통행료", "식비", "세차", "주차", "정비", "기타").forEach { c -> FilterChip(selected = expenseCategory == c, onClick = { expenseCategory = c }, label = { Text(c, fontSize = 11.sp) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = accent, selectedLabelColor = Color.Black, containerColor = AppTheme.surface2, labelColor = muted)) } }
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { listOf("LPG", "휘발유", "전기", "통행료", "식비", "세차", "주차", "정비", "기타").forEach { c -> FilterChip(selected = expenseCategory == c, onClick = { expenseCategory = c
+                    // [2026-12-10 유저1185] 휘발유(하이브리드) — LPG 단가(1,050원)가 그대로 남아 리터×단가가 틀리게 계산되지 않게 따로 기억한다
+                    if (editingExpenseId == null) { if (c == "휘발유") lpgPrice = expensePrefs.getInt("gasoline_price", 0).let { if (it > 0) it.toString() else "" } else if (c == "LPG") lpgPrice = expensePrefs.getInt("lpg_price", 1050).toString() } }, label = { Text(c, fontSize = 11.sp) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = accent, selectedLabelColor = Color.Black, containerColor = AppTheme.surface2, labelColor = muted)) } }
                 Text("구분", fontSize = 13.sp, color = Color(0xFF9CA3AF))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { listOf("사업지출" to "business", "개인지출" to "personal", "잡지출" to "misc").forEach { (label, value) -> FilterChip(selected = expenseType == value, onClick = { expenseType = value; expenseTaxDeductible = value != "personal" }, label = { Text(label, fontSize = 11.sp) }, colors = FilterChipDefaults.filterChipColors(selectedContainerColor = if (value == "business") red else if (value == "personal") Color(0xFFF97316) else Color(0xFF8B5CF6), selectedLabelColor = Color.White, containerColor = AppTheme.surface2, labelColor = muted)) } }
                 // [v32] 세금적용(경비 인정) 토글 — 세무 리포트 장부 경비에 포함할지. 개인지출은 기본 제외.
@@ -660,7 +668,7 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                 }
                 // [유저제보] 충전량 칸 — LPG는 리터(L), 전기는 kWh.
                 //  단위만 다르고 구조는 같아서 한 분기로 묶는다(연비·전비 계산에 둘 다 필요).
-                val isFuel = expenseCategory == "LPG" || expenseCategory == "전기"
+                val isFuel = expenseCategory == "LPG" || expenseCategory == "휘발유" || expenseCategory == "전기"
                 val unitLabel = if (expenseCategory == "전기") "충전량 (kWh)" else "리터 (L)"
                 val priceLabel = if (expenseCategory == "전기") "단가 (원/kWh)" else "단가 (원/L)"
                 if (isFuel && editingExpenseId != null) {
@@ -785,7 +793,7 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                         val editId = editingExpenseId
                         // [유저제보] 전기(kWh)도 LPG와 같은 계산 구조를 쓴다.
                         // isFuel 은 위 입력칸 스코프(스크롤 Column) 안에서 끝난다 — 여기서 다시 판단한다.
-                        val isFuelSave = expenseCategory == "LPG" || expenseCategory == "전기"
+                        val isFuelSave = expenseCategory == "LPG" || expenseCategory == "휘발유" || expenseCategory == "전기"
                         val isLpg = isFuelSave && editId == null
                         val liters = expenseLiters.toDoubleOrNull() ?: 0.0
                         val price = lpgPrice.toIntOrNull() ?: 0
@@ -801,7 +809,7 @@ fun RecordsScreen(userId: String, onOpenDailySettlement: () -> Unit = {}, onOpen
                             else 0
                         if (amt > 0) {
                             // 단가는 **리터가 있을 때만** 저장한다. 리터가 없으면 그 단가는 근거가 없다.
-                            if (isLpg && liters > 0 && price > 0) expensePrefs.edit().putInt("lpg_price", price).apply()
+                            if (isLpg && expenseCategory == "LPG" && liters > 0 && price > 0) expensePrefs.edit().putInt("lpg_price", price).apply(); if (isLpg && expenseCategory == "휘발유" && liters > 0 && price > 0) expensePrefs.edit().putInt("gasoline_price", price).apply()   // 휘발유 단가가 LPG 기본 단가를 덮지 않게
                             val memoFull = expenseMemo
                             val cat = expenseCategory; val etype = expenseType; val taxD = expenseTaxDeductible; val edate = expenseDate
                             val litersF = if (isLpg) liters else 0.0; val ppl = if (isLpg) price else 0
