@@ -98,14 +98,20 @@ object UberReserveAlarm {
                 if (autoOn) wake(ctx)
                 if (!uberOnTop || autoOn) openUber(ctx, uberIntent)
             }
-            km != null && km >= LONG_KM && (mins == null || mins >= LONG_MIN) -> {
+            /* ★ [2026-12-11 대표] "알림에서 40키로 이상 띄워봐. 카드는 내가 확인하고 수락할 때 울렸어."
+             *  카드를 읽은 뒤에야 울리던 방식은, 기사가 이미 우버를 열어 보고 있을 때만 울려서 쓸모가 없었다.
+             *  예약 알림엔 목적지가 없지만 40km 이상이면 **그 자리에서** 크게 울리고 팝업으로 띄운다.
+             *  공항 여부는 카드가 보이면 다시 '✈️ 인천공항'으로 확인 알람이 한 번 더 온다. (분 조건은 뺐다) */
+            km != null && km >= LONG_KM -> {
                 airportCheckUntil = now + 120_000L; navArmAt = now
                 val screenOn = try { (ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive } catch (e: Exception) { true }
+                val minsTxt = if (mins != null) " · ${mins}분" else ""
+                ring(ctx, "🛣️ 장거리 예약 ${km.toInt()}km$minsTxt" + (lockNote ?: if (uberOnTop) " — 눌러서 확인" else " — 공항행인지 확인"), body, true)
                 when {
                     uberOnTop -> {}                                   // 이미 우버 화면 — 접근성이 바로 읽는다
-                    locked -> { airportCheckUntil = now + 10 * 60_000L; ring(ctx, "🛣️ 장거리 예약 ${km.toInt()}km — 잠금 풀면 공항행인지 확인", body, true); wake(ctx); openUber(ctx, uberIntent) }   // 잠김 — 크게 울려 깨운다
-                    !screenOn || autoOn -> { wake(ctx); openUber(ctx, uberIntent) }   // 쉬는 중 — 소리 없이 열어서 확인
-                    else -> ring(ctx, "🛣️ 장거리 예약 ${km.toInt()}km — 공항행인지 확인", body, false)  // 다른 앱 사용 중 — 화면 안 빼앗음
+                    locked -> { airportCheckUntil = now + 10 * 60_000L; wake(ctx); openUber(ctx, uberIntent) }
+                    !screenOn || autoOn -> { wake(ctx); openUber(ctx, uberIntent) }
+                    else -> {}                                        // 다른 앱 사용 중 — 화면은 안 빼앗고 소리·팝업으로만
                 }
             }
             else -> {}
