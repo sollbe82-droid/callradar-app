@@ -537,7 +537,11 @@ class NaviIntentReceiver : AccessibilityService() {
                         sendDebugLog("UBER_CARRY", "#$lastTripId | 앞손님 ${prev}원 마감 → 새손님 ${v}원 입력(${(tNow - uberTypedAt)/60000}분 뒤)")
                         uberTypedAt = 0L; uberTypedTrip = -1; uberTypedFare = 0
                         lastDetectedFare = prev
-                        try { finalizeCurrentTrip(prev) } catch (e: Exception) { Log.e(TAG, "이어타기 마감 실패", e) }
+                        /* ★ [2026-12-11 대표 전표] 앞 손님을 **지금(새 손님 요금 칠 때)** 시각으로 닫고 있었다.
+                         *  #94261: 18:35 에 6,400 을 쳤는데(그때 내림) 18:54 에 닫혀 19분짜리 운행이 됐고,
+                         *  전표 18:35 9,400(=6,400+호출료 3,000) 줄과 시각이 안 맞아 전표 맞추기에서 빠졌다.
+                         *  앞 손님은 요금을 친 그 시각에 내렸다 → 그 시각으로 닫는다. */
+                        try { finalizeCurrentTrip(prev, prevTypedAt) } catch (e: Exception) { Log.e(TAG, "이어타기 마감 실패", e) }
 
                         /* ★★ [2026-11-30] 여기서 새 트립을 **만들지 않는다.**
                          *
@@ -2703,7 +2707,8 @@ class NaviIntentReceiver : AccessibilityService() {
         }.start()
     }
 
-    private fun finalizeCurrentTrip(fare: Int) {
+    /** endAtMs > 0 이면 그 시각을 종료시각으로 쓴다(이어타기: 앞 손님은 요금을 친 그때 내렸다). */
+    private fun finalizeCurrentTrip(fare: Int, endAtMs: Long = 0L) {
         val tripId = lastTripId
         if (tripId <= 0) return
         /* [2026-11-25] 마지막 운행 시각. '자동기록 끊김' 알림이 **자는 동안** 울리는 걸 막는 데 쓴다.
@@ -2883,7 +2888,7 @@ class NaviIntentReceiver : AccessibilityService() {
                     // [v3.1v] 정상 종료 표시 - 택시투데이 금액 매칭이 유령트립(취소)을 배제하는 근거
                     put("ended_at", java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).apply {
                         timeZone = java.util.TimeZone.getTimeZone("UTC")
-                    }.format(java.util.Date()))
+                    }.format(if (endAtMs > 0L) java.util.Date(endAtMs) else java.util.Date()))
                     // [유저592] 우버 결제수단 — 완료 화면에서 읽은 값(자동결제/직접결제)을 함께 저장.
                     //  예전엔 우버가 결제수단을 안 보내서 전부 기본값(auto)이 됐고, 현금 운행도 자동결제로 찍혔다.
                     uberPayType?.let { pt -> put("payment_type", pt) }
