@@ -188,6 +188,11 @@ class NaviIntentReceiver : AccessibilityService() {
     @Volatile private var lastTypeLogAt = 0L     // [v3.2.7] UBER_TYPED 로그 쿨다운(타이핑은 글자마다 온다)
     /* [2026-11-22 우버 이어타기] 같은 운행에서 요금 입력이 **또** 들어오면 앞 손님은 이미 내렸다. */
     @Volatile private var uberTypedAt = 0L
+    /* [2026-12-12 대표 실측] 요금을 친 **자리**. 손님은 그 자리에서 내렸다.
+     *  늦게 마감될 때(이어타기) 현재 GPS 를 쓰면 하차지·거리검사·다음 손님 출발지가 전부 틀린다
+     *  (#95438 운서동→공항 12,500원이 영등포 하차·36.9km 로 보여 금액이 비워졌다). */
+    @Volatile private var uberTypedLat = 0.0
+    @Volatile private var uberTypedLng = 0.0
     /* [2026-12-03] 이어타기 새 손님 운행 — 생성 중에 들어오는 타이핑을 붙잡아 둔다(아래 UBER_CARRY 참조). */
     @Volatile private var carryPendingFare = 0
     @Volatile private var carryStartAt = 0L
@@ -534,6 +539,7 @@ class NaviIntentReceiver : AccessibilityService() {
                         v != uberTypedFare && tNow - uberTypedAt >= 60_000L) {
                         val prev = uberTypedFare
                         val prevTypedAt = uberTypedAt
+                        val pLat = uberTypedLat; val pLng = uberTypedLng
                         sendDebugLog("UBER_CARRY", "#$lastTripId | 앞손님 ${prev}원 마감 → 새손님 ${v}원 입력(${(tNow - uberTypedAt)/60000}분 뒤)")
                         uberTypedAt = 0L; uberTypedTrip = -1; uberTypedFare = 0
                         lastDetectedFare = prev
@@ -541,7 +547,7 @@ class NaviIntentReceiver : AccessibilityService() {
                          *  #94261: 18:35 에 6,400 을 쳤는데(그때 내림) 18:54 에 닫혀 19분짜리 운행이 됐고,
                          *  전표 18:35 9,400(=6,400+호출료 3,000) 줄과 시각이 안 맞아 전표 맞추기에서 빠졌다.
                          *  앞 손님은 요금을 친 그 시각에 내렸다 → 그 시각으로 닫는다. */
-                        try { finalizeCurrentTrip(prev, prevTypedAt) } catch (e: Exception) { Log.e(TAG, "이어타기 마감 실패", e) }
+                        try { finalizeCurrentTrip(prev, prevTypedAt, pLat, pLng) } catch (e: Exception) { Log.e(TAG, "이어타기 마감 실패", e) }
 
                         /* ★★ [2026-11-30] 여기서 새 트립을 **만들지 않는다.**
                          *
@@ -570,7 +576,9 @@ class NaviIntentReceiver : AccessibilityService() {
                          *  탑승 시각은 앞 손님 요금을 친 시각으로 추정한다(그때 앞 손님이 내렸다). */
                         carryPendingFare = v
                         carryStartAt = prevTypedAt
-                        val cla = LocationTrackingService.currentLat; val clo = LocationTrackingService.currentLng
+                        // 새 손님은 앞 손님이 내린 자리(요금 친 자리)에서 탔다 — 지금 위치가 아니다.
+                        val cla = if (pLat != 0.0) pLat else LocationTrackingService.currentLat
+                        val clo = if (pLat != 0.0) pLng else LocationTrackingService.currentLng
                         if (cla != 0.0 || clo != 0.0) {
                             sendDebugLog("UBER_CARRY_NEW", "새손님 운행 생성 시도 (${v}원, 탑승추정 ${(tNow - prevTypedAt) / 60000}분 전)")
                             Thread {
@@ -613,6 +621,9 @@ class NaviIntentReceiver : AccessibilityService() {
                                 sendDebugLog("TOLL_TYPED", "#$lastTripId | 입력 중 화면에서 통행료 ${tv}원")
                             }
                         } catch (e: Exception) {}
+                    }
+                    if (uberTypedTrip != lastTripId || uberTypedFare != v || uberTypedLat == 0.0) {
+                        uberTypedLat = LocationTrackingService.currentLat; uberTypedLng = LocationTrackingService.currentLng
                     }
                     uberTypedAt = tNow; uberTypedTrip = lastTripId; uberTypedFare = v
                     lastDetectedFare = v
@@ -1206,6 +1217,14 @@ class NaviIntentReceiver : AccessibilityService() {
                     //   활성 트립화면 아니고, 60초+ 지난 트립만 → 짧은 오탐/장거리 오인 방지. 요금은 캐시/이미 기록된 값으로 마감.
                     (allText.contains("온라인 상태입니다") && allText.contains("안전 도구 키트") && (allText.contains("마지막 운행") || allText.contains("수입 동향") || allText.contains("오늘 중"))
                         && !allText.contains("미터 요금만 입력") && !allText.contains("승객 탑승") && !allText.contains("운행 시작") && !allText.contains("요금 입력하기")
+                        && System.currentTimeMillis() - tripStartedAt > 60000L) ||
+                    /* ★ [2026-12-12 대표 실측 #95438] 공항 대기열에 들어간 홈은 '온라인 상태입니다' 대신
+                     *  '요청 대기 중 / ICN 공항 / 긴 대기 시간' 이 뜬다 → 위 조건에 안 걸려 운행이 1시간 열려 있었다.
+                     *  이 운행에 **요금을 이미 친 경우에만** 완료로 본다(운행 중에는 대기열 홈이 뜨지 않는다). */
+                    (allText.contains("안전 도구 키트") && allText.contains("요청 대기 중") &&
+                        (allText.contains("ICN 공항") || allText.contains("긴 대기 시간") || allText.contains("공항 밖으로"))
+                        && !allText.contains("미터 요금만 입력") && !allText.contains("승객 탑승") && !allText.contains("운행 시작") && !allText.contains("요금 입력하기")
+                        && uberTypedTrip == lastTripId && uberTypedFare >= 3000
                         && System.currentTimeMillis() - tripStartedAt > 60000L)
                 TMONEYGO, TMONEYGO_NAVI -> allText.contains("자동결제 완료") ||
                     // [티머니고] 완료화면이 결제방식별로 여러 버전 — 금액 미표시 → 마감만(ended_at). 금액은 카드알림이 채움.
@@ -2708,7 +2727,7 @@ class NaviIntentReceiver : AccessibilityService() {
     }
 
     /** endAtMs > 0 이면 그 시각을 종료시각으로 쓴다(이어타기: 앞 손님은 요금을 친 그때 내렸다). */
-    private fun finalizeCurrentTrip(fare: Int, endAtMs: Long = 0L) {
+    private fun finalizeCurrentTrip(fare: Int, endAtMs: Long = 0L, endLat: Double = 0.0, endLng: Double = 0.0) {
         val tripId = lastTripId
         if (tripId <= 0) return
         /* [2026-11-25] 마지막 운행 시각. '자동기록 끊김' 알림이 **자는 동안** 울리는 걸 막는 데 쓴다.
@@ -2724,14 +2743,15 @@ class NaviIntentReceiver : AccessibilityService() {
         recentFinalTripId = tripId; recentFinalFare = actualFare; recentFinalAt = System.currentTimeMillis(); recentFinalPlat = tripPlatform
         // [v3.1x5] 끝난 자리·시각 기억 — 같은 자리에서 바로 또 생기는 2중 기록을 막는 근거.
         lastEndAt = System.currentTimeMillis()
-        lastEndLat = LocationTrackingService.currentLat
-        lastEndLng = LocationTrackingService.currentLng
+        lastEndLat = if (endLat != 0.0) endLat else LocationTrackingService.currentLat
+        lastEndLng = if (endLat != 0.0) endLng else LocationTrackingService.currentLng
         lastTripId = -1; activeTripId = -1  // [v3.1x] 정상 종료
         lastAutoEndAt = System.currentTimeMillis()
         lastDetectedFare = 0
         stopDestUpdateTimer()
-        val lat = LocationTrackingService.currentLat
-        val lng = LocationTrackingService.currentLng
+        // 늦은 마감이면 하차 자리(요금 친 자리)를 쓴다 — 하차지·거리검사 모두
+        val lat = if (endLat != 0.0) endLat else LocationTrackingService.currentLat
+        val lng = if (endLat != 0.0) endLng else LocationTrackingService.currentLng
         /* [#679 저요금 방어] 장거리(15km+)인데 요금이 비상식(km당 500원 미만)이면 오기록 의심.
          *
          *  ★★ [2026-11-16] 여태 **저장은 그대로 하고 알림만** 띄웠다. 그게 더 나쁘다는 게 드러났다.
