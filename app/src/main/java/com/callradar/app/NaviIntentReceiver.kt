@@ -195,6 +195,10 @@ class NaviIntentReceiver : AccessibilityService() {
     @Volatile private var uberTypedLng = 0.0
     /* [2026-12-03] 이어타기 새 손님 운행 — 생성 중에 들어오는 타이핑을 붙잡아 둔다(아래 UBER_CARRY 참조). */
     @Volatile private var carryPendingFare = 0
+    /* [2026-12-12 대표 실측 #95464] 이어타기 새 운행이 만들어지는 1~2초 사이에 읽은 통행료·호출료.
+     *  새 운행 생성이 pendingToll 을 0 으로 지우므로 따로 들고 있다가 생성 직후 붙인다. */
+    @Volatile private var carryPendingToll = 0
+    @Volatile private var carryPendingPromo = 0
     @Volatile private var carryStartAt = 0L
     @Volatile private var uberTypedTrip = -1
     @Volatile private var uberTypedFare = 0
@@ -498,7 +502,18 @@ class NaviIntentReceiver : AccessibilityService() {
                 val typedC = (event.text?.joinToString(" ") ?: "")
                 val vc = Regex("([0-9][0-9,]{2,})").find(typedC.replace("₩", ""))
                     ?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull() ?: 0
-                if (vc in 3000..500000) carryPendingFare = vc
+                if (vc in 3000..500000) {
+                    carryPendingFare = vc
+                    val tN = System.currentTimeMillis()
+                    if (tN - lastTypedScanAt > 700L) {
+                        lastTypedScanAt = tN
+                        try {
+                            val (tv, pv) = readUberTypedExtras(pkg)
+                            if (tv > 0) carryPendingToll = tv
+                            if (pv > 0) carryPendingPromo = pv
+                        } catch (e: Exception) {}
+                    }
+                }
             }
             if (pkg == UBER && lastTripId > 0) {
                 val typed = (event.text?.joinToString(" ") ?: "")
@@ -576,6 +591,7 @@ class NaviIntentReceiver : AccessibilityService() {
                          *  탑승 시각은 앞 손님 요금을 친 시각으로 추정한다(그때 앞 손님이 내렸다). */
                         carryPendingFare = v
                         carryStartAt = prevTypedAt
+                        carryPendingToll = 0; carryPendingPromo = 0; lastTypedScanAt = 0L   // 바로 아래 스캔이 새 손님 몫을 읽게
                         // 새 손님은 앞 손님이 내린 자리(요금 친 자리)에서 탔다 — 지금 위치가 아니다.
                         val cla = if (pLat != 0.0) pLat else LocationTrackingService.currentLat
                         val clo = if (pLat != 0.0) pLng else LocationTrackingService.currentLng
@@ -603,22 +619,18 @@ class NaviIntentReceiver : AccessibilityService() {
                      *
                      *  그래서 타이핑이 온 **그 자리에서** 창을 읽는다. 통행료가 거기 떠 있으니까.
                      *  글자마다 오는 이벤트라 2초에 한 번으로 제한한다 — 매 글자 스캔은 배터리를 먹는다. */
-                    if (tNow - lastTypedScanAt > 2000L) {
+                    if (tNow - lastTypedScanAt > 700L) {
                         lastTypedScanAt = tNow
                         try {
-                            val sl = ArrayList<String>()
-                            fun walk(n: android.view.accessibility.AccessibilityNodeInfo?) {
-                                n ?: return
-                                n.text?.toString()?.trim()?.let { if (it.isNotEmpty()) sl.add(it) }
-                                n.contentDescription?.toString()?.trim()?.let { if (it.isNotEmpty()) sl.add(it) }
-                                for (i in 0 until n.childCount) walk(n.getChild(i))
-                            }
-                            collectRoots(pkg).forEach { walk(it) }
-                            val st = sl.joinToString("\n")
-                            val tv = extractToll(st)
-                            if (tv > 0 && tv != pendingToll) {
-                                pendingToll = tv
-                                sendDebugLog("TOLL_TYPED", "#$lastTripId | 입력 중 화면에서 통행료 ${tv}원")
+                            val (tv, pv) = readUberTypedExtras(pkg)
+                            if (lastTripId > 0) {
+                                if (tv > 0 && tv != pendingToll) { pendingToll = tv; sendDebugLog("TOLL_TYPED", "#$lastTripId | 입력 중 화면에서 통행료 ${tv}원") }
+                                if (pv > 0 && pv != pendingPromo) { pendingPromo = pv; sendDebugLog("TOLL_TYPED", "#$lastTripId | 입력 중 화면에서 호출료 ${pv}원") }
+                            } else {
+                                // 이어타기 직후(앞 운행은 방금 닫혔고 새 운행은 생성 중) — 새 운행 몫으로 들고 있는다
+                                if (tv > 0) carryPendingToll = tv
+                                if (pv > 0) carryPendingPromo = pv
+                                if (tv > 0 || pv > 0) sendDebugLog("TOLL_TYPED", "새손님 몫 | 통행료 ${tv}원 · 호출료 ${pv}원")
                             }
                         } catch (e: Exception) {}
                     }
@@ -751,6 +763,44 @@ class NaviIntentReceiver : AccessibilityService() {
      *   활성 창을 맨 앞에 둬서 기존 순서를 유지한다 — extractFare 가 '라벨 다음 줄'을 보므로
      *   순서가 바뀌면 금액 판정이 흔들린다. 창이 하나뿐인 평소에는 동작이 예전과 똑같다.
      */
+    /** ★ [2026-12-12 대표 실측] 우버 요금 입력 중 화면에서 [통행료, 호출료] 를 읽는다.
+     *
+     *  우버 입력창 트리에는 통행료 칸에 **'통행 요금' 라벨이 없다**(실측 12/08 UBER_FINAL):
+     *    "미터 요금만 입력 / 630 / ₩ / 콘텐츠 삭제 / 자동 결제 / 닫기 / 최종 금액 / ₩3,830"
+     *  우버가 경로 통행료를 미리 채워 두고, 최종 금액 = 미터 + 통행료(+호출료) 로만 보여준다.
+     *  그래서 라벨로 찾는 extractToll 은 여기서 **한 번도 안 걸렸다**(TOLL_TYPED 전 기간 0건).
+     *  → 같은 화면 한 장에서 미터칸 숫자와 최종 금액을 같이 읽어 차액으로 가른다.
+     *    가르는 규칙은 요금화면 경로(UBER_FINAL 아래)와 같다: 라벨 > 호출료 고정액(3천·5천·1만) > 통행료. */
+    private fun readUberTypedExtras(pkg: String): Pair<Int, Int> {
+        val sl = ArrayList<String>()
+        fun walk(n: android.view.accessibility.AccessibilityNodeInfo?) {
+            n ?: return
+            n.text?.toString()?.trim()?.let { if (it.isNotEmpty()) sl.add(it) }
+            n.contentDescription?.toString()?.trim()?.let { if (it.isNotEmpty()) sl.add(it) }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        collectRoots(pkg).forEach { walk(it) }
+        val st = sl.joinToString("\n")
+        if (TOLL_NONE.containsMatchIn(st)) return 0 to 0
+        val labelToll = extractToll(st)
+        fun num(x: String) = Regex("^₩?\\s*([0-9][0-9,]*)$").find(x.trim())?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull()
+        val mi = sl.indexOfFirst { it.contains("미터 요금만 입력") || it.contains("미터요금만입력") }
+        var meter = -1
+        if (mi >= 0) for (j in mi + 1 until minOf(sl.size, mi + 4)) { val v = num(sl[j]); if (v != null) { meter = v; break } }
+        val fi = sl.indexOfFirst { (it.contains("최종 금액") || it.contains("최종금액")) && !it.contains("추가") }
+        var fin = -1
+        if (fi >= 0) for (j in fi + 1 until minOf(sl.size, fi + 3)) { val v = num(sl[j]); if (v != null) { fin = v; break } }
+        if (meter < 3000 || fin <= meter) return labelToll to 0
+        val gap = fin - meter
+        if (gap > 150000) return labelToll to 0
+        return when {
+            labelToll > 0 -> labelToll to maxOf(0, gap - labelToll)
+            gap == 3000 || gap == 5000 || gap == 10000 -> 0 to gap
+            gap >= 100 -> gap to 0
+            else -> 0 to 0
+        }
+    }
+
     internal fun collectRoots(pkg: String?): List<android.view.accessibility.AccessibilityNodeInfo> {
         val out = ArrayList<android.view.accessibility.AccessibilityNodeInfo>(3)
         fun ok(r: android.view.accessibility.AccessibilityNodeInfo?): Boolean =
@@ -1853,6 +1903,11 @@ class NaviIntentReceiver : AccessibilityService() {
                             uberTypedTrip = lastTripId; uberTypedAt = System.currentTimeMillis(); uberTypedFare = cf
                             updateTripFare(lastTripId, cf)
                             if (cs > 0L) putCarryTimes(lastTripId, cs)
+                            val ct = carryPendingToll; val cp = carryPendingPromo
+                            carryPendingToll = 0; carryPendingPromo = 0
+                            if (ct > 0) { pendingToll = ct; lastTollTripId = lastTripId; putTripToll(lastTripId, ct) }
+                            if (cp > 0) { pendingPromo = cp; lastPromoTripId = lastTripId; putTripPromo(lastTripId, cp) }
+                            if (ct > 0 || cp > 0) sendDebugLog("TOLL_TYPED", "#$lastTripId | 새손님 통행료 ${ct}원 · 호출료 ${cp}원 붙임")
                             boardedAtSent = true   // 아래 markBoardedAtNow 가 '지금'으로 덮지 않게
                             sendDebugLog("UBER_CARRY_NEW", "#$lastTripId | 새손님 ${cf}원 운행 생성")
                         }
