@@ -406,6 +406,12 @@ fun AirportScreen() {
             0 -> { // 입출국장 (택시 대기장 + 입국심사)
                 if (isLoading) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Column(horizontalAlignment = Alignment.CenterHorizontally) { CircularProgressIndicator(color = accent); Spacer(Modifier.height(12.dp)); Text("불러오는 중...", fontSize = 13.sp, color = muted) } } }
                 else { LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    /* [2026-12-13] 지역 공항(김포·김해·제주 등). 인천에서 80km 넘게 떨어진 기사는 맨 위에, 수도권은 인천 카드 아래에 둔다. */
+                    val farFromIcn = run {
+                        val la = com.callradar.app.LocationTrackingService.currentLat; val lo = com.callradar.app.LocationTrackingService.currentLng
+                        la != 0.0 && (Math.abs(la - 37.46) * 111.0 > 80.0 || Math.abs(lo - 126.44) * 88.0 > 80.0)
+                    }
+                    if (farFromIcn) item(key = "regional") { RegionalAirportCard(card, accent, muted) }
                     // 택시 대기장 카드 (6종류 2열 그리드)
                     item {
                         val tx = curData?.taxi
@@ -451,6 +457,7 @@ fun AirportScreen() {
                             }
                         }
                     }
+                    if (!farFromIcn) item(key = "regional") { RegionalAirportCard(card, accent, muted) }
                     // 입국심사 진행 인원 카드
                     item {
                         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = card), shape = RoundedCornerShape(20.dp)) {
