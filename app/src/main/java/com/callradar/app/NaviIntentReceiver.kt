@@ -901,21 +901,19 @@ class NaviIntentReceiver : AccessibilityService() {
             //  [103] 단, **그 트립을 만든 앱의 대기화면일 때만** 취소로 본다.
             //   카카오 운행 중에 티머니 '콜 리스트'를 열어본 것은 카카오 콜 취소가 아니다.
             if (lastTripId > 0 && screenOwnsTrip(pkg)) {
-                val isCancelledToIdle = when (pkg) {
-                    TMONEYGO, TMONEYGO_NAVI -> allText.contains("콜 리스트") && !allText.contains("출발지 길안내") && !allText.contains("목적지 길안내") && !allText.contains("승객 탑승")
-                    KAKAO_TAXI -> allText.contains("콜 대기") || allText.contains("퇴근하기")
-                    else -> false
-                }
+                // [2026-12-14] 판정은 parse/TripScreens (시험: TripScreensTest)
+                val isCancelledToIdle = com.callradar.app.parse.TripScreens.isIdleScreen(com.callradar.app.parse.TripScreens.platOf(pkg), allText)
                 // [v3.1v] 손님 미탑승 시 즉시취소 감지 (기존 60초 → 5초)
                 // 카카오T는 콜 수락 직후 대기화면이 안 뜨므로 오탐 위험 낮음
                 // 손님 탑승한 경우는 아래 passengerBoarded 분기에서 보호됨
-                val minCancelMs = if (passengerBoarded) 60000L else 5000L
                 val elapsedMs = System.currentTimeMillis() - tripStartedAt
-                if (isCancelledToIdle && elapsedMs > minCancelMs) {
-                    if (passengerBoarded) {
+                // 지울지 말지도 TripScreens.cancelDecision 이 정한다(10분 넘은 운행은 지우지 않음 — 시험 있음)
+                val act = com.callradar.app.parse.TripScreens.cancelDecision(isCancelledToIdle, passengerBoarded, elapsedMs)
+                if (act != com.callradar.app.parse.TripScreens.CancelAct.NONE) {
+                    if (act == com.callradar.app.parse.TripScreens.CancelAct.KEEP_BOARDED) {
                         // 손님 탑승한 운행은 대기화면 스쳐도 취소 안함 (인천공항/지방/정체 대응)
                         Log.d(TAG, "대기화면 감지했으나 손님 탑승상태 → 취소 무시")
-                    } else if (elapsedMs > LATE_CANCEL_MS) {
+                    } else if (act == com.callradar.app.parse.TripScreens.CancelAct.KEEP_LATE) {
                         /* ★★ 오래 달린 트립은 **지우지 않는다** (2026-08-31 유저 108 제보)
                          *
                          *  제보: "의정부 카카오 자동결제였는데 콜잡고 운행중 떠 있다 어느순간 사라졌습니다."
@@ -1176,51 +1174,15 @@ class NaviIntentReceiver : AccessibilityService() {
             //  [103] 남의 앱 화면은 내 트립을 마감시킬 수 없다.
             //   특히 우버 홈('온라인 상태입니다' + '마지막 운행')은 우버를 안 쓰는 순간에도 떠서,
             //   진행 중인 카카오·티머니 트립을 60초 뒤 마감해버렸다.
-            val isCompletionSignal = if (!screenOwnsTrip(pkg)) false else when (pkg) {
-                UBER -> allText.contains("영수증") ||
-                    allText.contains("결제 완료") || allText.contains("운행이 완료") ||
-                    ((allText.contains("운행 완료") || allText.contains("운행완료")) && extractFare(lines, pkg) > 0) ||
-                    ((allText.contains("콜 완료") || allText.contains("수금")) && extractFare(lines, pkg) > 0) ||
-                    (allText.contains("라이더") && allText.contains("평가해 주세요")) ||
-                    // [우버 스톨 회복] 라이더평가 없이 idle 홈("온라인 상태입니다")으로 복귀 = 운행 끝났는데 종료 놓침.
-                    //   활성 트립화면 아니고, 60초+ 지난 트립만 → 짧은 오탐/장거리 오인 방지. 요금은 캐시/이미 기록된 값으로 마감.
-                    (allText.contains("온라인 상태입니다") && allText.contains("안전 도구 키트") && (allText.contains("마지막 운행") || allText.contains("수입 동향") || allText.contains("오늘 중"))
-                        && !allText.contains("미터 요금만 입력") && !allText.contains("승객 탑승") && !allText.contains("운행 시작") && !allText.contains("요금 입력하기")
-                        && System.currentTimeMillis() - tripStartedAt > 60000L) ||
-                    /* ★ [2026-12-12 대표 실측 #95438] 공항 대기열에 들어간 홈은 '온라인 상태입니다' 대신
-                     *  '요청 대기 중 / ICN 공항 / 긴 대기 시간' 이 뜬다 → 위 조건에 안 걸려 운행이 1시간 열려 있었다.
-                     *  이 운행에 **요금을 이미 친 경우에만** 완료로 본다(운행 중에는 대기열 홈이 뜨지 않는다). */
-                    (allText.contains("안전 도구 키트") && allText.contains("요청 대기 중") &&
-                        (allText.contains("ICN 공항") || allText.contains("긴 대기 시간") || allText.contains("공항 밖으로"))
-                        && !allText.contains("미터 요금만 입력") && !allText.contains("승객 탑승") && !allText.contains("운행 시작") && !allText.contains("요금 입력하기")
-                        && uberTypedTrip == lastTripId && uberTypedFare >= 3000
-                        && System.currentTimeMillis() - tripStartedAt > 60000L)
-                TMONEYGO, TMONEYGO_NAVI -> allText.contains("자동결제 완료") ||
-                    // [티머니고] 완료화면이 결제방식별로 여러 버전 — 금액 미표시 → 마감만(ended_at). 금액은 카드알림이 채움.
-                    //   ①카드결제기 결제 ②도착완료(미터기 지불 후) 두 변주 모두 잡는다.
-                    allText.contains("카드결제기에서 요금 결제") ||
-                    (allText.contains("도착완료") && allText.contains("미터기 지불")) ||
-                    (allText.contains("결제 요금") && extractFare(lines, pkg) > 0)
-                else -> allText.contains("자동결제 완료") ||
-                    (allText.contains("결제 요금") && extractFare(lines, pkg) > 0) ||
-                    allText.contains("입력하신 요금이 맞습니까") ||
-                    allText.contains("탑승한 손님은 어떠셨나요") ||
-                    // [v3.1x] "손님이 직접결제 하셨나요?" 화면은 기사가 미터기 금액을 넣기 전에도 뜬다.
-                    // (미터기 미연동 기사: "미터기 요금 0 / 통행 요금 0 / 요금 입력" 상태로 표시)
-                    // 이때 완료로 마감하면 0원 트립이 되고, 이후 금액을 입력해도 반영되지 않는다.
-                    // → 실제 요금이 잡혔을 때만 완료로 인정한다.
-                    (allText.contains("손님이 직접결제 하셨나요") && extractFare(lines, pkg) > 0) ||
-                    /* [대표 제보 2026-11-16] "카카오 직접결제건 종료 안 된다 플로팅"
-                     *  위 문구는 **구버전**이다. 녹화·캡처로 확인한 현재 화면은 이렇게 뜬다:
-                     *    "현장에서 직접 결제를 진행하셨나요?" / "직접 결제 콜" / "네, 받았어요"
-                     *  띄어쓰기가 화면마다 달라서(접근성 텍스트가 노드별로 끊긴다) 공백을 지우고 본다.
-                     *  '미터기 요금 확인'은 금액이 잡혔을 때만 완료로 인정한다 — 0원 마감 방지는 위와 같은 이유다. */
-                    allText.replace(" ", "").let { ns ->
-                        ns.contains("직접결제를진행하셨나요") ||
-                        ns.contains("직접결제콜") ||
-                        ns.contains("네,받았어요") ||
-                        (ns.contains("미터기요금확인") && extractFare(lines, pkg) > 0)
-                    }
+            /* [2026-12-14] 종료 화면 판정은 parse/TripScreens.isCompletion 으로 옮겼다(시험: TripScreensTest).
+             *  화면 밖의 사실(화면 금액·운행 경과·이 운행에 친 요금)만 여기서 넘긴다. */
+            val isCompletionSignal = if (!screenOwnsTrip(pkg)) false else run {
+                val plat = com.callradar.app.parse.TripScreens.platOf(pkg)
+                val fareNow = if (allText.contains("완료") || allText.contains("수금") || allText.contains("결제 요금") || allText.contains("직접결제") || allText.contains("미터기요금") || allText.contains("미터기 요금")) extractFare(lines, pkg) else 0
+                com.callradar.app.parse.TripScreens.isCompletion(plat, allText, com.callradar.app.parse.TripScreens.Ctx(
+                    fareOnScreen = fareNow,
+                    tripAgeMs = System.currentTimeMillis() - tripStartedAt,
+                    typedFareThisTrip = if (uberTypedTrip == lastTripId) uberTypedFare else 0))
             }
 
             /* [진단] 카카오 직접결제 화면이 떴는데 요금이 0이면 남긴다.
