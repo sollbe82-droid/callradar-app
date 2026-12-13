@@ -60,7 +60,7 @@ private fun parseRegional(j: JSONObject): RegAirport {
 
 /** 가까운 지역 공항 코드(기사가 고른 게 없을 때 서버가 위치로 고른 값) — 인천 카드보다 위에 둘지 정하는 데 쓴다. */
 @Composable
-fun RegionalAirportCard(card: Color, accent: Color, muted: Color, onLoaded: (String) -> Unit = {}) {
+fun RegionalAirportCard(card: Color, accent: Color, muted: Color, onLoaded: (String, String) -> Unit = { _, _ -> }) {
     val context = LocalContext.current
     val prefs = context.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
     var picked by remember { mutableStateOf(prefs.getString("regional_airport_code", "") ?: "") }
@@ -86,7 +86,7 @@ fun RegionalAirportCard(card: Color, accent: Color, muted: Color, onLoaded: (Str
                     parseRegional(JSONObject(txt))
                 } catch (e: Exception) { null }
             }
-            if (r != null && r.ok) { data = r; failed = false; onLoaded(r.code) }
+            if (r != null && r.ok) { data = r; failed = false; onLoaded(r.code, r.name) }
             else if (data == null && r?.loading != true) failed = true
             // 서버가 아직 받는 중이면 금방 다시, 받았으면 2분 뒤(서버 캐시가 10분이라 더 자주 물어도 같은 값)
             delay(if (r?.loading == true && data == null) 15_000L else 120_000L)

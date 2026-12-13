@@ -159,6 +159,15 @@ fun AirportScreen() {
     val context = LocalContext.current
     var selectedTerminal by remember { mutableStateOf(0) }
     var selectedTab by remember { mutableStateOf(0) }
+    /* [2026-12-13 대표] "왜 인천공항 탭 안에 만든거야 — 유저도 나도 모르잖아"
+     *  공항을 맨 위에서 고른다: 인천공항 | 지역공항(가까운 곳, 기본 김포). 인천에서 80km 넘게 떨어진 기사는 지역공항이 기본. */
+    val apPrefs = context.getSharedPreferences("callradar_prefs", Context.MODE_PRIVATE)
+    val farFromIcn = remember {
+        val la = com.callradar.app.LocationTrackingService.currentLat; val lo = com.callradar.app.LocationTrackingService.currentLng
+        la != 0.0 && (Math.abs(la - 37.46) * 111.0 > 80.0 || Math.abs(lo - 126.44) * 88.0 > 80.0)
+    }
+    var airportMode by remember { mutableStateOf(apPrefs.getInt("airport_mode", if (farFromIcn) 1 else 0)) }
+    var regName by remember { mutableStateOf(apPrefs.getString("regional_airport_name", "김포공항") ?: "김포공항") }
     var t1Data by remember { mutableStateOf<TerminalData?>(null) }
     var t2Data by remember { mutableStateOf<TerminalData?>(null) }
     var selectedFlight by remember { mutableStateOf<FlightInfo?>(null) }
@@ -344,15 +353,35 @@ fun AirportScreen() {
         // 헤더
         Column(modifier = Modifier.fillMaxWidth().background(AppTheme.card).padding(top = 48.dp, start = 16.dp, end = 16.dp, bottom = 12.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column { Text("✈️ 인천공항", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = AppTheme.text); if (lastUpdated.isNotEmpty()) Text("업데이트: $lastUpdated", fontSize = 11.sp, color = muted) }
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        listOf("인천공항", regName).forEachIndexed { idx, nm ->
+                            val sel = airportMode == idx
+                            Text(if (idx == 0) "✈️ $nm" else nm, fontSize = if (sel) 20.sp else 16.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
+                                color = if (sel) AppTheme.text else muted,
+                                modifier = Modifier.clickable { airportMode = idx; apPrefs.edit().putInt("airport_mode", idx).apply(); if (selectedTab == 3) selectedTab = 0 }
+                                    .padding(end = 14.dp))
+                        }
+                    }
+                    if (airportMode == 0 && lastUpdated.isNotEmpty()) Text("업데이트: $lastUpdated", fontSize = 11.sp, color = muted)
+                    if (airportMode == 1) Text("가까운 공항 · 위 이름을 누르면 공항 전환", fontSize = 11.sp, color = muted)
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CaptureButton()   // [v92] 입국 수요 화면 캡처
                     TextButton(onClick = { scope.launch { loadAirportData() } }) { Text("새로고침", fontSize = 12.sp, color = accent) }
                 }
             }
             Spacer(Modifier.height(10.dp))
+            if (airportMode == 1) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = selectedTab != 3, onClick = { selectedTab = 0 }, label = { Text("도착편", fontSize = 13.sp) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = accent, selectedLabelColor = Color.Black, containerColor = AppTheme.surface2, labelColor = muted))
+                    FilterChip(selected = selectedTab == 3, onClick = { selectedTab = 3 }, label = { Text("회화카드", fontSize = 13.sp) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = Color(0xFF7C3AED), selectedLabelColor = Color.White, containerColor = AppTheme.surface2, labelColor = muted))
+                }
+            }
             // 터미널 + 회화카드 같은 줄
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (airportMode == 0) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("1터미널","2터미널","회화카드").forEachIndexed { index, title ->
                     if (index < 2) {
                         FilterChip(selected = selectedTerminal == index && selectedTab != 3, onClick = { if (selectedTerminal != index) { selectedTerminal = index }; selectedTab = 0 }, label = { Text(title, fontSize = 13.sp) },
@@ -364,7 +393,7 @@ fun AirportScreen() {
                 }
             }
             // 서브탭 (회화카드 선택시 숨김)
-            if (selectedTab != 3) { Spacer(Modifier.height(6.dp))
+            if (airportMode == 0 && selectedTab != 3) { Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("입출국장","도착항공편","예상혼잡도").forEachIndexed { index, title ->
                         FilterChip(selected = selectedTab == index, onClick = { selectedTab = index }, label = { Text(title, fontSize = 11.sp) },
@@ -376,7 +405,7 @@ fun AirportScreen() {
 
         /* [v105] 공공데이터를 못 받은 상태 — 숫자를 믿지 말라고 먼저 말한다.
          *  회화카드(3번 탭)는 서버 데이터와 무관하므로 배너를 띄우지 않는다. */
-        if (!dataOk && selectedTab != 3) {
+        if (airportMode == 0 && !dataOk && selectedTab != 3) {
             val (bTitle, bBody) = when {
                 // 택시·도착편은 공항공사에서 살렸고 승객 수만 없는 상태 — 포털 장애 시 제일 흔하다
                 taxiOk && flightsOk && !paxOk -> "입국심사 인원만 못 가져왔어요" to
@@ -402,16 +431,18 @@ fun AirportScreen() {
         val curData = if (selectedTerminal == 0) t1Data else t2Data
         val tn = if (selectedTerminal == 0) "T1" else "T2"
 
-        when (selectedTab) {
+        if (airportMode == 1 && selectedTab != 3) {
+            LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                item(key = "regional") {
+                    RegionalAirportCard(card, accent, muted) { _, nm ->
+                        if (nm.isNotBlank() && nm != regName) { regName = nm; apPrefs.edit().putString("regional_airport_name", nm).apply() }
+                    }
+                }
+            }
+        } else when (selectedTab) {
             0 -> { // 입출국장 (택시 대기장 + 입국심사)
                 if (isLoading) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Column(horizontalAlignment = Alignment.CenterHorizontally) { CircularProgressIndicator(color = accent); Spacer(Modifier.height(12.dp)); Text("불러오는 중...", fontSize = 13.sp, color = muted) } } }
                 else { LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    /* [2026-12-13] 지역 공항(김포·김해·제주 등). 인천에서 80km 넘게 떨어진 기사는 맨 위에, 수도권은 인천 카드 아래에 둔다. */
-                    val farFromIcn = run {
-                        val la = com.callradar.app.LocationTrackingService.currentLat; val lo = com.callradar.app.LocationTrackingService.currentLng
-                        la != 0.0 && (Math.abs(la - 37.46) * 111.0 > 80.0 || Math.abs(lo - 126.44) * 88.0 > 80.0)
-                    }
-                    if (farFromIcn) item(key = "regional") { RegionalAirportCard(card, accent, muted) }
                     // 택시 대기장 카드 (6종류 2열 그리드)
                     item {
                         val tx = curData?.taxi
@@ -457,7 +488,6 @@ fun AirportScreen() {
                             }
                         }
                     }
-                    if (!farFromIcn) item(key = "regional") { RegionalAirportCard(card, accent, muted) }
                     // 입국심사 진행 인원 카드
                     item {
                         Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = card), shape = RoundedCornerShape(20.dp)) {
