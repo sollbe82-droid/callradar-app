@@ -38,7 +38,7 @@ data class RegFlight(val time: String, val sch: String, val flight: String, val 
                      val intl: Boolean, val status: String, val delayMin: Int, val cancelled: Boolean, val arrived: Boolean)
 data class RegAirport(val ok: Boolean, val code: String, val name: String, val km: Int?, val asOf: String,
                       val next60: Int, val next60Intl: Int, val next60Delayed: Int, val cancelled: Int,
-                      val hours: List<RegHour>, val flights: List<RegFlight>, val stale: Boolean,
+                      val hours: List<RegHour>, val flights: List<RegFlight>, val stale: Boolean, val loading: Boolean,
                       val airports: List<Pair<String, String>>)
 
 private fun parseRegional(j: JSONObject): RegAirport {
@@ -53,7 +53,7 @@ private fun parseRegional(j: JSONObject): RegAirport {
         flights = (0 until (fs?.length() ?: 0)).map { i -> fs!!.getJSONObject(i).let {
             RegFlight(it.optString("time"), it.optString("sch"), it.optString("flight"), it.optString("airline"), it.optString("from"),
                 it.optString("line") == "I", it.optString("status"), it.optInt("delayMin"), it.optBoolean("cancelled"), it.optBoolean("arrived")) } },
-        stale = j.optBoolean("stale", false),
+        stale = j.optBoolean("stale", false), loading = j.optBoolean("loading", false),
         airports = (0 until (ap?.length() ?: 0)).map { i -> ap!!.getJSONObject(i).let { it.optString("code") to it.optString("name") } },
     )
 }
@@ -87,8 +87,9 @@ fun RegionalAirportCard(card: Color, accent: Color, muted: Color, onLoaded: (Str
                 } catch (e: Exception) { null }
             }
             if (r != null && r.ok) { data = r; failed = false; onLoaded(r.code) }
-            else if (data == null) failed = true
-            delay(120_000L)   // 서버 캐시가 10분이라 더 자주 물어도 같은 값이다
+            else if (data == null && r?.loading != true) failed = true
+            // 서버가 아직 받는 중이면 금방 다시, 받았으면 2분 뒤(서버 캐시가 10분이라 더 자주 물어도 같은 값)
+            delay(if (r?.loading == true && data == null) 15_000L else 120_000L)
         }
     }
 
