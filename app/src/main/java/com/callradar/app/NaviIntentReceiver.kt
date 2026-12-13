@@ -780,25 +780,7 @@ class NaviIntentReceiver : AccessibilityService() {
             for (i in 0 until n.childCount) walk(n.getChild(i))
         }
         collectRoots(pkg).forEach { walk(it) }
-        val st = sl.joinToString("\n")
-        if (TOLL_NONE.containsMatchIn(st)) return 0 to 0
-        val labelToll = extractToll(st)
-        fun num(x: String) = Regex("^₩?\\s*([0-9][0-9,]*)$").find(x.trim())?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull()
-        val mi = sl.indexOfFirst { it.contains("미터 요금만 입력") || it.contains("미터요금만입력") }
-        var meter = -1
-        if (mi >= 0) for (j in mi + 1 until minOf(sl.size, mi + 4)) { val v = num(sl[j]); if (v != null) { meter = v; break } }
-        val fi = sl.indexOfFirst { (it.contains("최종 금액") || it.contains("최종금액")) && !it.contains("추가") }
-        var fin = -1
-        if (fi >= 0) for (j in fi + 1 until minOf(sl.size, fi + 3)) { val v = num(sl[j]); if (v != null) { fin = v; break } }
-        if (meter < 3000 || fin <= meter) return labelToll to 0
-        val gap = fin - meter
-        if (gap > 150000) return labelToll to 0
-        return when {
-            labelToll > 0 -> labelToll to maxOf(0, gap - labelToll)
-            gap == 3000 || gap == 5000 || gap == 10000 -> 0 to gap
-            gap >= 100 -> gap to 0
-            else -> 0 to 0
-        }
+        return com.callradar.app.parse.UberFare.typedExtras(sl)   // [2026-12-13] 계산은 UberFare(시험 있음)
     }
 
     internal fun collectRoots(pkg: String?): List<android.view.accessibility.AccessibilityNodeInfo> {
@@ -970,58 +952,10 @@ class NaviIntentReceiver : AccessibilityService() {
             // 라벨 "다음" 금액들만 봐서 홈화면 누적수입(라벨 없음)은 자동 배제.
             if (pkg == UBER && !allText.contains("수금") && !allText.contains("콜 완료")
                 && (allText.contains("미터 요금만 입력") || allText.contains("확인하고 계속하기"))) {
-                var meterFare = 0
-                /* ★★ [2026-11-26] **'최종 금액' 줄을 미터요금 후보에서 뺀다.**
-                 *
-                 *  11/26 전표 대조에서 드러났다 — #79138 대치동→고매동(용인):
-                 *    미터기 39,600원인데 앱은 **41,800원**으로 기록했다. 2,200원이 더 붙었다.
-                 *
-                 *  원인은 **어제 내가 고친 것의 뒷면**이다. windows 수정으로 '최종 금액' 줄이
-                 *  처음 읽히기 시작했는데(그 전엔 UBER_FINAL 이 0건이었다), 아래 미터요금 고르기가
-                 *  라벨 뒤 금액 중 **최댓값**을 쓴다. 최종 금액(미터+통행료)이 미터보다 크니
-                 *  그게 미터요금 자리로 들어갔다. 그러면 uberFinal == meterFare 가 되어
-                 *  아래 UBER_SPLIT 이 차액 0 으로 보고 통행료를 못 가른다.
-                 *
-                 *  결과: 총액은 맞지만 **통행료가 매출에 섞여** 경비로 안 잡히고,
-                 *  전표(카드 결제 39,600만 찍힘)보다 앱이 커 보인다.
-                 *
-                 *  고치는 법: '최종 금액' 라벨 **바로 다음 줄**은 미터 후보에서 건너뛴다.
-                 *  통행료가 없어 미터=최종인 운행은 그 줄을 빼도 미터 입력칸 값이 남아 그대로 잡힌다. */
-                /* ★★ [2026-12-02] **'최종 금액' 라벨을 엉뚱한 줄에서 찾고 있었다.**
-                 *  새 화면에는 "1개 항목이 **최종 금액**에 자동으로 추가됩니다" 라는 안내문이
-                 *  진짜 라벨보다 **먼저** 나온다. indexOfFirst 가 그 안내문을 집으면
-                 *  skipIdx 가 '자세히 보기' 줄을 가리키고, 정작 최종 금액(미터+통행료)은
-                 *  안 걸러져 그대로 미터요금 자리로 들어간다 — 11/26 에 고친 것이 도로 풀린다.
-                 *  안내문을 빼고 **마지막** 라벨을 쓴다. */
-                val finalLabelIdx = lines.indexOfLast {
-                    (it.contains("최종 금액") || it.contains("최종금액")) && !it.contains("추가")
-                }
-                val skipIdx = if (finalLabelIdx >= 0) finalLabelIdx + 1 else -1
-                /* ★★ [2026-12-02] **통행료 줄도 미터요금 후보에서 뺀다.**
-                 *  11/27 캡처 화면이 그 위험을 그대로 보여준다 — 미터칸이 아직 ₩0 인데
-                 *  "통행료 및 기타 부과 비용 / +₩3,200" 이 먼저 떠 있다. 아래 고르기가
-                 *  최댓값을 쓰므로, 그 프레임에서는 **통행료 3,200이 미터요금 자리로 들어간다.**
-                 *  (하한 3000을 겨우 넘는 금액이라 걸러지지도 않는다.)
-                 *  라벨 줄과 그 다음 줄을 건너뛴다 — 통행료는 extractToll 이 따로 가져간다. */
-                val tollLabelIdx = lines.indexOfFirst {
-                    it.contains("통행료") || it.contains("통행 요금") || it.contains("하이패스")
-                }
-                val labelIdx = lines.indexOfFirst { it.contains("미터 요금만 입력") }
-                if (labelIdx >= 0) {
-                    for (j in (labelIdx + 1) until lines.size) {
-                        val m = Regex("([0-9,]{2,})").find(lines[j].replace("₩", "").trim())
-                        val v = m?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull() ?: 0
-                        // [v99 #12559] 하한 1000 → 3000. 이 화면은 기사가 **타이핑하는 중**인 입력칸이라
-                        //  21,500을 치는 동안 2,150 같은 중간값이 그대로 잡혀 서버에 굳는다.
-                        //  실측(유저#833, 47분 서울 운행): FARE_CACHE 2150 하나만 오고 최종 프레임은 아예 안 왔다
-                        //  → "매 프레임 덮어쓰니 마지막엔 맞아진다"는 전제가 성립하지 않는다(다이얼로그가 닫히며 이벤트 끊김).
-                        //  미터요금은 기본요금(전국 3,800~4,800)보다 낮을 수 없으므로 3000 미만은 중간값으로 본다.
-                        //  (v100: 그 복구 경로는 누적값을 긁어 요금을 덮어써서 제거했다 — 유저 592 제보.)
-                        if (j == skipIdx) continue   // [2026-11-26] 최종 금액 줄은 미터가 아니다
-                        if (tollLabelIdx >= 0 && (j == tollLabelIdx || j == tollLabelIdx + 1)) continue  // [2026-12-02] 통행료 줄
-                        if (v in 3000..500000 && v > meterFare) meterFare = v  // 최댓값 = 미터요금(통행료보다 큼)
-                    }
-                }
+                /* [2026-12-13] 계산은 parse/UberFare.readMeterScreen 으로 옮겼다(시험: UberFareTest).
+                 *  최종금액 줄·통행료 줄을 미터 후보에서 빼는 규칙(11/26·12/02)도 거기 있다. */
+                val mr = com.callradar.app.parse.UberFare.readMeterScreen(lines)
+                var meterFare = mr?.meter ?: 0
                 // 라벨 못 찾으면 폴백. 여기도 같은 입력 화면이므로 중간값 하한을 건다.
                 if (meterFare == 0) meterFare = uberFloor(extractFare(lines, pkg))
                 // [유저592 제보] 우버 현금 운행이 '자동결제'로 기록되던 문제.
@@ -1048,18 +982,9 @@ class NaviIntentReceiver : AccessibilityService() {
 
                 /* [우버 최종금액] 화면에 '최종 금액'이 따로 찍히면 그게 손님이 낸 전액이다.
                  *  미터요금과 다를 수 있다 — 통행료와 호출료가 붙기 때문이다. */
-                var uberFinal = 0
-                run {
-                    val fi = allText.indexOf("최종 금액").let { if (it >= 0) it else allText.indexOf("최종금액") }
-                    if (fi >= 0) {
-                        val tail = allText.substring(fi).take(40)
-                        uberFinal = Regex("([0-9][0-9,]{3,})").find(tail)
-                            ?.groupValues?.get(1)?.replace(",", "")?.toIntOrNull() ?: 0
-                    }
-                    if (uberFinal > 0 || meterFare > 0) {
-                        sendDebugLog("UBER_FINAL",
-                            "#$lastTripId | 미터=$meterFare | 최종=$uberFinal | 라벨=${fi >= 0} | " + allText.take(140))
-                    }
+                val uberFinal = mr?.final ?: 0
+                if (uberFinal > 0 || meterFare > 0) {
+                    sendDebugLog("UBER_FINAL", "#$lastTripId | 미터=$meterFare | 최종=$uberFinal | 라벨=${uberFinal > 0} | " + allText.take(140))
                 }
                 /* 최종 금액 − 미터 = **통행료 + 호출료**. 우버는 둘 다 있다(대표 확인).
                  *  그래서 "차액 = 통행료"로 단정하면 호출료콜에서 **수입을 경비로** 잘못 잡는다.
@@ -1077,18 +1002,12 @@ class NaviIntentReceiver : AccessibilityService() {
                  *    들어온다. 따로 뗄 게 없는데 떼면 통행료를 수입으로 뒤집는다. */
                 if (uberFinal > meterFare && meterFare > 0) {
                     val gap = uberFinal - meterFare
-                    var how: String
-                    if (pendingToll > 0) {                       // ① 라벨 있음
-                        val rest = gap - pendingToll
-                        if (rest > 0) pendingPromo = rest
-                        how = "라벨통행료=${pendingToll}+호출료=${rest}"
-                    } else if (gap == 3000 || gap == 5000 || gap == 10000) {   // ② 호출료콜
-                        pendingPromo = gap
-                        how = "호출료=$gap"
-                    } else {                                     // ③ 통행료
-                        pendingToll = gap
-                        how = "통행료=$gap"
+                    val sp = com.callradar.app.parse.UberFare.split(meterFare, uberFinal, pendingToll)
+                    if (sp != null) {
+                        if (sp.toll > 0) pendingToll = sp.toll
+                        if (sp.promo > 0) pendingPromo = sp.promo
                     }
+                    val how = sp?.how ?: "가를 수 없음"
                     sendDebugLog("UBER_SPLIT", "#$lastTripId | 미터=$meterFare 최종=$uberFinal 차액=$gap | $how")
                 } else if (meterFare > 0) {
                     /* ★★ [2026-11-30 대표 실측] 예약콜 10,000원이 통째로 빠졌다.
@@ -2351,28 +2270,16 @@ class NaviIntentReceiver : AccessibilityService() {
      *  12/02 전표 대조의 차액(#84482 8,400 / #84545 4,100 / #84284 3,200)이 전부 이것이다.
      *
      *  전표 금액 = 미터 요금 + 통행료인데 앱은 미터만 잡았으니 공항 운행마다 꼭 그만큼 비었다. */
-    private val TOLL_LABELS = Regex("(?:통행\\s*요금|통행료|유료\\s*도로(?:\\s*이용료)?|하이패스)(?:\\s*및\\s*기타\\s*부과\\s*비용)?[\\s:·]{0,6}\\+?\\s*₩?\\s*([0-9,]{1,9})")
+    private val TOLL_LABELS = com.callradar.app.parse.UberFare.TOLL_LABELS
 
     // 우버 실제 화면(2026-08 확인): 통행료가 없으면 "해당 경로에는 통행료가 발생하지 않았습니다"라고 뜬다.
     //  라벨이 있다고 금액이 있는 게 아니므로, 부정문이면 먼저 걸러낸다.
-    private val TOLL_NONE = Regex("통행료가?\\s*(?:발생하지\\s*않|없|미발생)")
+    private val TOLL_NONE = com.callradar.app.parse.UberFare.TOLL_NONE
 
     /** "입력하신 요금이 맞습니까?" 확인창의 [미터, 통행, 추가]. 합계가 맞지 않으면 null — 틀린 숫자를 넣느니 안 넣는다. */
-    private fun confirmBreakdown(allText: String): Triple<Int, Int, Int>? {
-        val i = allText.indexOf("입력하신 요금이 맞습니까"); if (i < 0) return null
-        val nums = Regex("([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\\s*원").findAll(allText.substring(i)).mapNotNull { it.groupValues[1].replace(",", "").toIntOrNull() }.take(4).toList()
-        if (nums.size >= 4 && nums[0] > 0 && nums[1] + nums[2] + nums[3] == nums[0]) return Triple(nums[1], nums[2], nums[3])
-        if (nums.size >= 3 && nums[0] > 0 && nums[1] + nums[2] == nums[0]) return Triple(nums[1], nums[2], 0)
-        return null
-    }
+    private fun confirmBreakdown(allText: String): Triple<Int, Int, Int>? = com.callradar.app.parse.UberFare.confirmBreakdown(allText)
 
-    private fun extractToll(allText: String): Int {
-        if (TOLL_NONE.containsMatchIn(allText)) return 0
-        val m = TOLL_LABELS.find(allText) ?: return 0
-        val v = m.groupValues[1].replace(",", "").toIntOrNull() ?: 0
-        // 100원 미만은 오독, 10만원 초과는 미터요금을 잘못 물었을 가능성
-        return if (v in 100..100000) v else 0
-    }
+    private fun extractToll(allText: String): Int = com.callradar.app.parse.UberFare.extractToll(allText)
 
     /* 화면이 **통행료 0 이라고 말했는가.** '못 봤다'와 다르다.
      *  0 이라고 적혀 있으면 묻지도 알리지도 않는다 — 기사를 두 번 귀찮게 하지 않는다.
@@ -3193,7 +3100,7 @@ class NaviIntentReceiver : AccessibilityService() {
      *  ★ 이 하한은 **우버의 요금 입력·완료 경로에서만** 쓴다. extractFare 전체에 걸면
      *    카카오·티머니의 확정 요금 화면까지 영향을 받아 회귀가 난다(그쪽은 타이핑을 읽지 않는다).
      */
-    private fun uberFloor(v: Int): Int = if (v in 1..2999) 0 else v
+    private fun uberFloor(v: Int): Int = com.callradar.app.parse.UberFare.floor(v)
 
     private fun extractFare(lines: List<String>, pkg: String?): Int {
         val allTextRaw = lines.joinToString(" ")
