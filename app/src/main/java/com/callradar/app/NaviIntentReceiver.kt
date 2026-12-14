@@ -198,6 +198,7 @@ class NaviIntentReceiver : AccessibilityService() {
     /* [2026-12-12 대표 실측 #95464] 이어타기 새 운행이 만들어지는 1~2초 사이에 읽은 통행료·호출료.
      *  새 운행 생성이 pendingToll 을 0 으로 지우므로 따로 들고 있다가 생성 직후 붙인다. */
     @Volatile private var carryPendingToll = 0
+    @Volatile private var lastTypedEventAt = 0L
     @Volatile private var carryPendingPromo = 0
     @Volatile private var carryStartAt = 0L
     @Volatile private var uberTypedTrip = -1
@@ -621,18 +622,17 @@ class NaviIntentReceiver : AccessibilityService() {
                      *  글자마다 오는 이벤트라 2초에 한 번으로 제한한다 — 매 글자 스캔은 배터리를 먹는다. */
                     if (tNow - lastTypedScanAt > 700L) {
                         lastTypedScanAt = tNow
-                        try {
-                            val (tv, pv) = readUberTypedExtras(pkg)
-                            if (lastTripId > 0) {
-                                if (tv > 0 && tv != pendingToll) { pendingToll = tv; sendDebugLog("TOLL_TYPED", "#$lastTripId | 입력 중 화면에서 통행료 ${tv}원") }
-                                if (pv > 0 && pv != pendingPromo) { pendingPromo = pv; sendDebugLog("TOLL_TYPED", "#$lastTripId | 입력 중 화면에서 호출료 ${pv}원") }
-                            } else {
-                                // 이어타기 직후(앞 운행은 방금 닫혔고 새 운행은 생성 중) — 새 운행 몫으로 들고 있는다
-                                if (tv > 0) carryPendingToll = tv
-                                if (pv > 0) carryPendingPromo = pv
-                                if (tv > 0 || pv > 0) sendDebugLog("TOLL_TYPED", "새손님 몫 | 통행료 ${tv}원 · 호출료 ${pv}원")
-                            }
-                        } catch (e: Exception) {}
+                        applyTypedExtras(pkg, lastTripId, "즉시")
+                    }
+                    /* ★ [2026-12-14 대표 #97298 인천공항 76,700원 · 통행료 0] 7,670 → 76,700 이 같은 1초 안에 들어와
+                     *  두 번째 글자는 700ms 제한에 걸려 화면을 다시 안 봤다. 첫 스캔 때는 아직 최종 금액이 덜 그려진 상태.
+                     *  → 마지막 글자 0.5초 뒤에 한 번 더 본다(그 사이 더 치면 미룬다). */
+                    run {
+                        val stamp = tNow; val tripAt = lastTripId
+                        lastTypedEventAt = stamp
+                        destUpdateHandler.postDelayed({
+                            if (lastTypedEventAt == stamp) applyTypedExtras(pkg, tripAt, "마지막글자")
+                        }, 500L)
                     }
                     if (uberTypedTrip != lastTripId || uberTypedFare != v || uberTypedLat == 0.0) {
                         uberTypedLat = LocationTrackingService.currentLat; uberTypedLng = LocationTrackingService.currentLng
@@ -771,6 +771,37 @@ class NaviIntentReceiver : AccessibilityService() {
      *  그래서 라벨로 찾는 extractToll 은 여기서 **한 번도 안 걸렸다**(TOLL_TYPED 전 기간 0건).
      *  → 같은 화면 한 장에서 미터칸 숫자와 최종 금액을 같이 읽어 차액으로 가른다.
      *    가르는 규칙은 요금화면 경로(UBER_FINAL 아래)와 같다: 라벨 > 호출료 고정액(3천·5천·1만) > 통행료. */
+    /** 타이핑 중 화면에서 통행료·호출료를 읽어 그 운행에 붙인다. tripAt = 타이핑이 들어올 때의 운행. */
+    private fun applyTypedExtras(pkg: String, tripAt: Int, why: String) {
+        try {
+            val (tv, pv) = readUberTypedExtras(pkg)
+            if (tv == 0 && pv == 0) {
+                // 못 읽었을 때 화면의 숫자·라벨만 남긴다(손님 이름 같은 글자는 빼고). 다음 고칠 근거가 된다.
+                if (why == "마지막글자") try {
+                    val sl = ArrayList<String>()
+                    fun walk(n: android.view.accessibility.AccessibilityNodeInfo?) { n ?: return; n.text?.toString()?.trim()?.let { if (it.isNotEmpty()) sl.add(it) }; for (i in 0 until n.childCount) walk(n.getChild(i)) }
+                    collectRoots(pkg).forEach { walk(it) }
+                    val keep = sl.filter { it.any { c -> c.isDigit() } || Regex("미터|최종|통행|호출|부과|요금|자동 결제|확인").containsMatchIn(it) }.map { it.take(40) }
+                    if (keep.any { it.contains("미터") || it.contains("최종") }) sendDebugLog("TYPED_SCAN", "#$tripAt | $why | " + keep.take(20).joinToString(" / "))
+                } catch (e: Exception) {}
+                return
+            }
+            if (tripAt > 0 && lastTripId == tripAt) {
+                if (tv > 0 && tv != pendingToll) { pendingToll = tv; sendDebugLog("TOLL_TYPED", "#$tripAt | $why | 통행료 ${tv}원") }
+                if (pv > 0 && pv != pendingPromo) { pendingPromo = pv; sendDebugLog("TOLL_TYPED", "#$tripAt | $why | 호출료 ${pv}원") }
+            } else if (tripAt > 0 && lastTripId != tripAt) {
+                // 그새 운행이 닫혔다 — 닫힌 그 운행에 직접 붙인다
+                if (tv > 0 && lastTollTripId != tripAt) { lastTollTripId = tripAt; putTripToll(tripAt, tv); sendDebugLog("TOLL_TYPED", "#$tripAt | $why | 마감 뒤 통행료 ${tv}원") }
+                if (pv > 0 && lastPromoTripId != tripAt) { lastPromoTripId = tripAt; putTripPromo(tripAt, pv); sendDebugLog("TOLL_TYPED", "#$tripAt | $why | 마감 뒤 호출료 ${pv}원") }
+            } else {
+                // 이어타기 직후(앞 운행은 방금 닫혔고 새 운행은 생성 중) — 새 운행 몫으로 들고 있는다
+                if (tv > 0) carryPendingToll = tv
+                if (pv > 0) carryPendingPromo = pv
+                sendDebugLog("TOLL_TYPED", "새손님 몫 | $why | 통행료 ${tv}원 · 호출료 ${pv}원")
+            }
+        } catch (e: Exception) {}
+    }
+
     private fun readUberTypedExtras(pkg: String): Pair<Int, Int> {
         val sl = ArrayList<String>()
         fun walk(n: android.view.accessibility.AccessibilityNodeInfo?) {

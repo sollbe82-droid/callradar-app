@@ -59,6 +59,9 @@ object TripScreens {
                 (t.contains("ICN 공항") || t.contains("긴 대기 시간") || t.contains("공항 밖으로"))
                 && notActiveUber(t) && c.typedFareThisTrip >= 3000 && c.tripAgeMs > 60_000L)
         Plat.TMONEY -> t.contains("자동결제 완료") ||
+            // [2026-12-14 대표 #97352 공항→여의도, 플로팅이 안 닫혀 손으로 끔] 12/10 티머니 업데이트로
+            //  끝에 "입력하신 요금이 맞습니까?" 확인창이 뜬다. 이 문구가 카카오 분기에만 있고 티머니 분기엔 없었다.
+            t.contains("입력하신 요금이 맞습니까") ||
             t.contains("카드결제기에서 요금 결제") ||
             (t.contains("도착완료") && t.contains("미터기 지불")) ||
             (t.contains("결제 요금") && c.fareOnScreen > 0)

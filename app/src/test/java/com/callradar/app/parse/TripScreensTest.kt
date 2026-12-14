@@ -48,6 +48,8 @@ class TripScreensTest {
         assertTrue(TripScreens.isCompletion(Plat.TMONEY, "카드결제기에서 요금 결제를 진행해주세요", Ctx(0, min, 0)))
         assertTrue(TripScreens.isCompletion(Plat.TMONEY, "도착완료 미터기 지불", Ctx(0, min, 0)))
         assertFalse(TripScreens.isCompletion(Plat.TMONEY, "결제 요금", Ctx(0, min, 0)))
+        // 12/14 #97352: 12/10 업데이트 후 티머니 종료 확인창
+        assertTrue(TripScreens.isCompletion(Plat.TMONEY, "입력하신 요금이 맞습니까? 65,000원 미터기 요금 61,800원 통행 요금 3,200원 추가 요금 0원", Ctx(0, min, 0)))
     }
 
     // 대기화면 판정
